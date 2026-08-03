@@ -1,5 +1,7 @@
 import { toLocalDate, type LocalDate } from '@/lib/date';
-import { db, newId, nowISO } from './schema';
+import { db, ensureFragmentKindColumn, ensureTodoSortOrderColumn, newId, nowISO } from './schema';
+
+
 
 export type Idea = {
   id: string;
@@ -100,7 +102,7 @@ export async function markSeen(ideaId: string) {
   await db.runAsync(`UPDATE ideas SET last_seen_at = ? WHERE id = ?`, [nowISO(), ideaId]);
 }
 
-/** Profile：某一日有活動嘅卡（日記式視圖） */
+/** Profile：某一日有活動嘅卡（日記式視圖）—— 知識卡維度，少用 */
 export async function listIdeasForDate(date: LocalDate): Promise<IdeaWithUpdates[]> {
   const ideas = await db.getAllAsync<Idea>(
     `SELECT i.* FROM ideas i
@@ -110,6 +112,70 @@ export async function listIdeasForDate(date: LocalDate): Promise<IdeaWithUpdates
     [date],
   );
   return await attachUpdates(ideas);
+}
+
+/**
+ * 「我」timeline：當日嘅**想法**（update commit ／ 當日新建嘅知識卡）。
+ * 每條帶所屬**知識卡** title，UI 用知識卡 title 包住想法。
+ */
+export type ThoughtEntry = {
+  id: string;
+  /** update＝併入／改動；created＝當日新開知識卡 */
+  kind: 'update' | 'created';
+  title: string;
+  body: string;
+  created_at: string;
+  idea_id: string;
+  /** 知識卡 title —— 包住呢個想法 */
+  knowledge_title: string;
+};
+
+export async function listThoughtsForDate(date: LocalDate): Promise<ThoughtEntry[]> {
+  const [updates, createdIdeas] = await Promise.all([
+    db.getAllAsync<Update & { knowledge_title: string }>(
+      `SELECT u.*, i.title AS knowledge_title
+       FROM updates u
+       JOIN ideas i ON i.id = u.idea_id
+       WHERE i.status = 'active' AND u.state != 'folded'
+       ORDER BY u.created_at DESC`,
+    ),
+    db.getAllAsync<Idea>(
+      `SELECT * FROM ideas WHERE status = 'active' ORDER BY created_at DESC`,
+    ),
+  ]);
+
+  const thoughts: ThoughtEntry[] = [];
+
+  for (const u of updates) {
+    if (toLocalDate(new Date(u.created_at)) !== date) continue;
+    thoughts.push({
+      id: u.id,
+      kind: 'update',
+      title: u.title,
+      body: u.body,
+      created_at: u.created_at,
+      idea_id: u.idea_id,
+      knowledge_title: u.knowledge_title,
+    });
+  }
+
+  for (const i of createdIdeas) {
+    if (toLocalDate(new Date(i.created_at)) !== date) continue;
+    // 當日新建知識卡本身都係一條「想法」；包住佢嘅知識卡 title＝自己
+    thoughts.push({
+      id: `created:${i.id}`,
+      kind: 'created',
+      title: i.title,
+      body: i.body,
+      created_at: i.created_at,
+      idea_id: i.id,
+      knowledge_title: i.title,
+    });
+  }
+
+  return thoughts.sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
 }
 
 /** 想法 tab：全部卡，可搜尋 */
@@ -348,6 +414,8 @@ export type FragmentRow = {
   order_index: number;
   title: string;
   body: string;
+  /** thought = 想法；todo = 待辦（Push 時入 todos 表） */
+  kind: 'thought' | 'todo';
   edited_by_user: number;
   audio_path: string | null;
   audio_ms: number | null;
@@ -360,6 +428,7 @@ export const PUSH_BATCH_LIMIT = 7;
 
 /** 紀錄區：所有未 Push 嘅想法，跨 session 保留 */
 export async function listInbox(): Promise<FragmentRow[]> {
+  await ensureFragmentKindColumn();
   return await db.getAllAsync<FragmentRow>(
     `SELECT * FROM fragments WHERE state = 'inbox' ORDER BY order_index ASC`,
   );
@@ -380,24 +449,27 @@ async function nextOrderIndex(): Promise<number> {
 }
 
 export async function addToInbox(input: {
-  title: string;
+  title?: string;
   body: string;
+  kind?: 'thought' | 'todo';
   capture_id?: string | null;
   audio_path?: string | null;
   audio_ms?: number | null;
   edited_by_user?: boolean;
 }): Promise<string> {
+  await ensureFragmentKindColumn();
   const id = newId('frg');
   await db.runAsync(
     `INSERT INTO fragments
-       (id, capture_id, order_index, title, body, edited_by_user, audio_path, audio_ms, state, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'inbox', ?)`,
+       (id, capture_id, order_index, title, body, kind, edited_by_user, audio_path, audio_ms, state, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'inbox', ?)`,
     [
       id,
       input.capture_id ?? null,
       await nextOrderIndex(),
-      input.title,
+      input.title ?? '',
       input.body,
+      input.kind ?? 'thought',
       input.edited_by_user ? 1 : 0,
       input.audio_path ?? null,
       input.audio_ms ?? null,
@@ -413,8 +485,9 @@ export async function addToInbox(input: {
  */
 export async function replaceFragmentWithParts(
   placeholderId: string,
-  parts: { title: string; body: string }[],
+  parts: { title?: string; body: string; kind?: 'thought' | 'todo' }[],
 ) {
+  await ensureFragmentKindColumn();
   const prev = await db.getFirstAsync<FragmentRow>(`SELECT * FROM fragments WHERE id = ?`, [
     placeholderId,
   ]);
@@ -422,9 +495,10 @@ export async function replaceFragmentWithParts(
 
   await db.withTransactionAsync(async () => {
     // 第一個 part 沿用原本嗰行（保住排序位同錄音附件）
-    await db.runAsync(`UPDATE fragments SET title = ?, body = ? WHERE id = ?`, [
-      parts[0].title,
+    await db.runAsync(`UPDATE fragments SET title = ?, body = ?, kind = ? WHERE id = ?`, [
+      parts[0].title ?? '',
       parts[0].body,
+      parts[0].kind ?? 'thought',
       placeholderId,
     ]);
     // 其餘插喺佢後面
@@ -432,14 +506,15 @@ export async function replaceFragmentWithParts(
       const p = parts[i + 1];
       await db.runAsync(
         `INSERT INTO fragments
-           (id, capture_id, order_index, title, body, edited_by_user, audio_path, audio_ms, state, created_at)
-         VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, 'inbox', ?)`,
+           (id, capture_id, order_index, title, body, kind, edited_by_user, audio_path, audio_ms, state, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, 'inbox', ?)`,
         [
           newId('frg'),
           prev.capture_id,
           prev.order_index + i + 1,
-          p.title,
+          p.title ?? '',
           p.body,
+          p.kind ?? 'thought',
           nowISO(),
         ],
       );
@@ -464,6 +539,108 @@ export async function deleteFragment(id: string) {
 /** 抽卡確認咗先標記 pushed；Cancel 嘅唔郁，自然留喺 inbox（PRD §5.5） */
 export async function markFragmentPushed(id: string) {
   await db.runAsync(`UPDATE fragments SET state = 'pushed' WHERE id = ?`, [id]);
+}
+
+export type TodoRow = {
+  id: string;
+  body: string;
+  done: number;
+  sort_order: number;
+  source_fragment_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export async function createTodo(input: {
+  body: string;
+  source_fragment_id?: string | null;
+}): Promise<string> {
+  await ensureTodoSortOrderColumn();
+  const id = newId('todo');
+  const at = nowISO();
+  const next =
+    ((await db.getFirstAsync<{ m: number | null }>(
+      `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0`,
+    ))?.m ?? 0) + 1;
+  await db.runAsync(
+    `INSERT INTO todos (id, body, done, sort_order, source_fragment_id, created_at, updated_at)
+     VALUES (?, ?, 0, ?, ?, ?, ?)`,
+    [id, input.body.trim(), next, input.source_fragment_id ?? null, at, at],
+  );
+  return id;
+}
+
+export async function listOpenTodos(): Promise<TodoRow[]> {
+  await ensureTodoSortOrderColumn();
+  return await db.getAllAsync<TodoRow>(
+    `SELECT * FROM todos WHERE done = 0 ORDER BY sort_order ASC, created_at ASC`,
+  );
+}
+
+/** 最近完成嘅（預設 20 條），畀「已完成」區用 */
+export async function listDoneTodos(limit = 20): Promise<TodoRow[]> {
+  await ensureTodoSortOrderColumn();
+  return await db.getAllAsync<TodoRow>(
+    `SELECT * FROM todos WHERE done = 1 ORDER BY updated_at DESC LIMIT ?`,
+    [limit],
+  );
+}
+
+export async function setTodoDone(id: string, done: boolean) {
+  await ensureTodoSortOrderColumn();
+  if (done) {
+    await db.runAsync(`UPDATE todos SET done = 1, updated_at = ? WHERE id = ?`, [nowISO(), id]);
+    return;
+  }
+  // 反剔：放返未完成列表尾
+  const next =
+    ((await db.getFirstAsync<{ m: number | null }>(
+      `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0`,
+    ))?.m ?? 0) + 1;
+  await db.runAsync(`UPDATE todos SET done = 0, sort_order = ?, updated_at = ? WHERE id = ?`, [
+    next,
+    nowISO(),
+    id,
+  ]);
+}
+
+export async function editTodo(id: string, body: string) {
+  const trimmed = body.trim();
+  if (!trimmed) {
+    await deleteTodo(id);
+    return;
+  }
+  await db.runAsync(`UPDATE todos SET body = ?, updated_at = ? WHERE id = ?`, [
+    trimmed,
+    nowISO(),
+    id,
+  ]);
+}
+
+export async function deleteTodo(id: string) {
+  await db.runAsync(`DELETE FROM todos WHERE id = ?`, [id]);
+}
+
+/** 拖曳排序後寫返 sort_order */
+export async function reorderTodos(orderedIds: string[]) {
+  await ensureTodoSortOrderColumn();
+  await db.withTransactionAsync(async () => {
+    for (let i = 0; i < orderedIds.length; i++) {
+      await db.runAsync(`UPDATE todos SET sort_order = ?, updated_at = ? WHERE id = ?`, [
+        i + 1,
+        nowISO(),
+        orderedIds[i],
+      ]);
+    }
+  });
+}
+
+/** @deprecated 用 listOpenTodos / listDoneTodos */
+export async function listTodos(includeDone = false) {
+  if (includeDone) {
+    return await db.getAllAsync<TodoRow>(`SELECT * FROM todos ORDER BY sort_order ASC`);
+  }
+  return listOpenTodos();
 }
 
 export async function reorderInbox(orderedIds: string[]) {

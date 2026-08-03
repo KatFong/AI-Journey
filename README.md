@@ -91,13 +91,14 @@ scripts/cer.mjs     W1 粵語準確度量度
 ## AI（W4/W5）
 
 未設定 `EXPO_PUBLIC_AI_ENDPOINT` 就用本地啟發式引擎 —— 冇 key 都跑到成個 Push loop。
-接 Claude：
+接 OpenAI：
 
 ```bash
-supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
-supabase secrets set RWA_FAST=1          # 選擇性：整理快最多 2.5×，貴啲
+supabase secrets set OPENAI_API_KEY=sk-...
 supabase functions deploy ai
 ```
+
+（可選）換 model：`supabase secrets set RWA_MODEL=gpt-4o`
 
 `src/ai/types.ts` 定義咗 provider 介面，切換 provider **UI 一行都唔使改**。
 

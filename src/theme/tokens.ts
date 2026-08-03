@@ -40,9 +40,10 @@ export const S = {
   xxl: 32,
 } as const;
 
+/** 系統原生字 —— 唔載自訂 font。sans 留空＝跟 OS 預設（iOS SF）。 */
 export const F = {
-  sans: Platform.select({ ios: 'system-ui', default: 'normal' })!,
-  serif: Platform.select({ ios: 'ui-serif', default: 'serif' })!,
+  sans: undefined as string | undefined,
+  serif: Platform.select({ ios: 'ui-serif', android: 'serif', default: 'serif' }),
 } as const;
 
 export const cardShadow = {

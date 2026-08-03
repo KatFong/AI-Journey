@@ -2,10 +2,10 @@ import type { IdeaWithUpdates } from '@/db/repo';
 import { CONFIDENCE_FLOOR, type AIProvider, type Fragment, type MergeSuggestion } from './types';
 
 /**
- * Claude API provider（PRD §6[C][D][E]）。
+ * Remote AI provider（經 Supabase Edge Function → OpenAI）。
  *
  * **API key 唔會入 app。** 呢度只係 fetch 一個 Edge Function endpoint，
- * key 存喺 Supabase secrets。Edge Function 實作見 supabase/functions/ai/index.ts。
+ * key 存喺 Supabase secrets（OPENAI_API_KEY）。
  *
  * 設定：EXPO_PUBLIC_AI_ENDPOINT=https://<project>.supabase.co/functions/v1/ai
  */
@@ -56,14 +56,17 @@ async function callAI<T>(action: string, payload: unknown): Promise<T> {
 }
 
 export const claudeProvider: AIProvider = {
-  name: 'claude',
+  name: 'openai',
 
   async splitTranscript(transcript) {
-    const { fragments } = await callAI<{ fragments: { title: string; body: string }[] }>(
-      'split',
-      { transcript },
-    );
-    return fragments;
+    const { fragments } = await callAI<{
+      fragments: { title: string; body: string; kind?: 'thought' | 'todo' }[];
+    }>('split', { transcript });
+    return fragments.map((f) => ({
+      title: f.title ?? '',
+      body: f.body,
+      kind: f.kind ?? 'thought',
+    }));
   },
 
   async titleFor(body) {
@@ -76,17 +79,30 @@ export const claudeProvider: AIProvider = {
 
     // 逐個 fragment 判斷；每個只帶自己嘅候選卡入 context
     for (const fragment of fragments) {
+      if (fragment.kind === 'todo') {
+        results.push({
+          fragment,
+          action: 'create_todo',
+          target: null,
+          confidence: 0.9,
+          rationale: '睇落係一件要做嘅事',
+          merged_body: null,
+          changelog_title: fragment.body.slice(0, 24),
+        });
+        continue;
+      }
+
       const candidates = pickCandidates(fragment, ideas);
 
       const out = await callAI<{
-        action: 'merge_into_idea' | 'create_idea';
+        action: 'merge_into_idea' | 'create_idea' | 'create_todo';
         target_idea_id: string | null;
         confidence: number;
         rationale: string;
         merged_body: string | null;
         changelog_title: string;
       }>('merge', {
-        fragment: { title: fragment.title, body: fragment.body },
+        fragment: { title: fragment.title, body: fragment.body, kind: fragment.kind ?? 'thought' },
         candidates: candidates.map((c) => ({
           id: c.id,
           title: c.title,
@@ -99,11 +115,25 @@ export const claudeProvider: AIProvider = {
         ? (candidates.find((c) => c.id === out.target_idea_id) ?? null)
         : null;
 
+      if (out.action === 'create_todo') {
+        results.push({
+          fragment,
+          action: 'create_todo',
+          target: null,
+          confidence: out.confidence,
+          rationale: out.rationale,
+          merged_body: null,
+          changelog_title: out.changelog_title || fragment.body.slice(0, 24),
+        });
+        continue;
+      }
+
       // 低信心強制降級為開新卡（PRD §6[E]）—— 客戶端再把關一次，唔淨係信 LLM
       const lowConfidence = out.confidence < CONFIDENCE_FLOOR;
-      const action = out.action === 'merge_into_idea' && target && !lowConfidence
-        ? 'merge_into_idea'
-        : 'create_idea';
+      const action =
+        out.action === 'merge_into_idea' && target && !lowConfidence
+          ? 'merge_into_idea'
+          : 'create_idea';
 
       results.push({
         fragment,
@@ -112,7 +142,7 @@ export const claudeProvider: AIProvider = {
         confidence: out.confidence,
         rationale: lowConfidence ? '唔太肯定，所以開新卡' : out.rationale,
         merged_body: action === 'merge_into_idea' ? out.merged_body : null,
-        changelog_title: out.changelog_title || fragment.title,
+        changelog_title: out.changelog_title || fragment.title || fragment.body.slice(0, 24),
       });
     }
 

@@ -17,6 +17,7 @@ export async function togglePlay(uri: string): Promise<void> {
   }
 
   player?.remove();
+  // 播放模式會改 AVAudioSession；之後要錄音一定要先 prepareForRecording
   await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false });
   player = createAudioPlayer({ uri });
   playingUri = uri;
@@ -27,4 +28,10 @@ export function stopPlayback() {
   player?.remove();
   player = null;
   playingUri = null;
+}
+
+/** 開始 ASR／錄音前叫：停播 + 把 session 改返准錄音，避免 "Audio session was interrupted" */
+export async function prepareForRecording(): Promise<void> {
+  stopPlayback();
+  await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
 }

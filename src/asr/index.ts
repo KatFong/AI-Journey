@@ -14,6 +14,8 @@
  * 一定要好聲好氣退落 dictation。
  */
 
+import { prepareForRecording } from '@/lib/audio';
+
 export type InputMode = 'native' | 'dictation';
 
 export type AsrCapability = {
@@ -104,6 +106,13 @@ export async function startSession(cap: AsrCapability) {
   const { module } = loadNative();
   if (!module || cap.mode !== 'native') return;
 
+  // 若之前播過錄音，expo-audio 會把 session 鎖死唔准錄 —— 先清場
+  try {
+    await prepareForRecording();
+  } catch {
+    // 唔阻住開 ASR
+  }
+
   module.start({
     lang: cap.locale ?? 'zh-TW',
     interimResults: true,
@@ -112,6 +121,12 @@ export async function startSession(cap: AsrCapability) {
     // 唔強制 on-device：雲端 model 對粵語通常準啲，冇網先自動退返落 on-device
     requiresOnDeviceRecognition: false,
     addsPunctuation: true,
+    // 明確要 playAndRecord，避免同先前 playback category 衝突
+    iosCategory: {
+      category: 'playAndRecord',
+      categoryOptions: ['defaultToSpeaker', 'allowBluetooth'],
+      mode: 'measurement',
+    },
     recordingOptions: cap.canPersistAudio
       ? { persist: true, outputSampleRate: 16000, outputEncoding: 'pcmFormatInt16' }
       : undefined,

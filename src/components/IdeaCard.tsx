@@ -4,7 +4,15 @@ import { archiveIdea, type IdeaWithUpdates } from '@/db/repo';
 import { togglePlay } from '@/lib/audio';
 import { agoLabel, formatDuration, relativeTime } from '@/lib/date';
 import { invalidate } from '@/state/store';
-import { C, R, S, cardShadow } from '@/theme/tokens';
+import { C, F, R, S, cardShadow } from '@/theme/tokens';
+
+/** 主要係拉丁字 → 用系統 serif；中文／夾雜用系統 sans（PRD §5） */
+function isMostlyLatin(text: string): boolean {
+  const letters = text.replace(/\s+/g, '');
+  if (!letters) return false;
+  const latin = letters.match(/[A-Za-z]/g)?.join('').length ?? 0;
+  return latin / letters.length > 0.55;
+}
 
 type Props = {
   idea: IdeaWithUpdates;
@@ -13,7 +21,10 @@ type Props = {
   onPress: () => void;
 };
 
+/** 知識卡 —— Home／想法 tab 用。Change／想法 timeline 喺「我」用 ThoughtCard。 */
 export function IdeaCard({ idea, resurfaced, onPress }: Props) {
+  const bodyFont = isMostlyLatin(idea.body) ? F.serif : F.sans;
+
   const onLongPress = () => {
     Alert.alert(idea.title, undefined, [
       { text: '取消', style: 'cancel' },
@@ -39,30 +50,32 @@ export function IdeaCard({ idea, resurfaced, onPress }: Props) {
         <Text style={styles.resurface}>⟳ {agoLabel(idea.created_at)}</Text>
       ) : null}
 
-      <View style={styles.metaRow}>
-        {idea.audio_path ? (
-          <Pressable
-            onPress={() => togglePlay(idea.audio_path!)}
-            hitSlop={8}
-            style={styles.audioChip}
-            accessibilityRole="button"
-            accessibilityLabel="播放錄音">
-            <Text style={styles.audioText}>
-              ⏺ {formatDuration(idea.audio_ms ?? 0)}
-            </Text>
-          </Pressable>
-        ) : null}
+      <View style={styles.header}>
+        <Text style={styles.title} numberOfLines={2} ellipsizeMode="tail">
+          {idea.title}
+        </Text>
         <Text style={styles.time}>{relativeTime(idea.last_activity_at)}</Text>
       </View>
 
-      <Text style={styles.title} numberOfLines={2}>
-        {idea.title}
-      </Text>
-
       {idea.body ? (
-        <Text style={styles.body} numberOfLines={3}>
+        <Text
+          style={[styles.body, bodyFont ? { fontFamily: bodyFont } : null]}
+          numberOfLines={3}>
           {idea.body}
         </Text>
+      ) : null}
+
+      {idea.audio_path ? (
+        <Pressable
+          onPress={() => togglePlay(idea.audio_path!)}
+          hitSlop={8}
+          style={styles.audioChip}
+          accessibilityRole="button"
+          accessibilityLabel="播放錄音">
+          <Text style={styles.audioText}>
+            ⏺ {formatDuration(idea.audio_ms ?? 0)}
+          </Text>
+        </Pressable>
       ) : null}
     </Pressable>
   );
@@ -84,21 +97,33 @@ const styles = StyleSheet.create({
     marginBottom: S.sm,
     fontWeight: '600',
   },
-  metaRow: {
+  header: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
+    alignItems: 'flex-start',
     gap: S.sm,
     marginBottom: S.xs,
   },
+  title: {
+    flex: 1,
+    fontSize: 17,
+    fontWeight: '600',
+    color: C.text,
+    lineHeight: 24,
+  },
+  time: {
+    fontSize: 12,
+    lineHeight: 24,
+    color: C.textFaint,
+    flexShrink: 0,
+  },
+  body: { fontSize: 14, lineHeight: 21, color: C.textDim },
   audioChip: {
+    alignSelf: 'flex-start',
+    marginTop: S.sm,
     backgroundColor: C.subcard,
     borderRadius: R.pill,
     paddingHorizontal: S.sm,
     paddingVertical: 3,
   },
   audioText: { fontSize: 11, color: C.textDim },
-  time: { fontSize: 12, color: C.textFaint },
-  title: { fontSize: 17, fontWeight: '600', color: C.text, marginBottom: S.xs },
-  body: { fontSize: 14, lineHeight: 21, color: C.textDim },
 });

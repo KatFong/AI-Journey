@@ -84,7 +84,7 @@ export default function CaptureScreen() {
 
   /* ------------------------------ 打字 / dictation ------------------------------ */
 
-  /** 開一行新嘅想法並 focus —— 打字同鍵盤 dictation 都係行呢條路 */
+  /** 開一行新嘅想法並 focus —— 打字同鍵盤 dictation 都係行呢條路；唔使 title */
   const addRow = useCallback(async () => {
     const id = await addToInbox({ title: '', body: '', edited_by_user: true });
     invalidate();
@@ -113,6 +113,11 @@ export default function CaptureScreen() {
   useSpeechRecognitionEvent('error', (e) => {
     if (e.error === 'no-speech') return; // 靜咗一陣唔算錯
     setRecording(false);
+    // interrupted = 電話／Siri／系統搶咗 mic，或者先前播錄音改壞咗 session
+    if (e.error === 'interrupted') {
+      Alert.alert('錄音被打斷', '可能係電話、Siri，或者啱啱播緊錄音。再撳一次咪試下。');
+      return;
+    }
     Alert.alert('語音辨識出錯', `${e.error}${e.message ? `：${e.message}` : ''}`);
   });
 
@@ -175,7 +180,7 @@ export default function CaptureScreen() {
       // 錄咗但一個字都認唔到 —— 唔好靜靜地掉咗，收返個錄音等用戶自己聽
       if (uri) {
         await addToInbox({
-          title: `錄音 ${formatDuration(durationMs)}`,
+          title: '',
           body: '（認唔到字）',
           capture_id: captureId,
           audio_path: uri,
@@ -186,9 +191,9 @@ export default function CaptureScreen() {
       return;
     }
 
-    // 1. 即刻上屏：原文先入紀錄區，用戶零等待就見到自己講咗乜
+    // 1. 即刻上屏：原文先入紀錄區，用戶零等待就見到自己講咗乜（想法唔使 title）
     const placeholderId = await addToInbox({
-      title: transcript.slice(0, 16),
+      title: '',
       body: transcript,
       capture_id: captureId,
       audio_path: uri,
@@ -197,7 +202,7 @@ export default function CaptureScreen() {
     invalidate();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    // 2. 背景整理：AI 清走口水字、修錯字、拆成獨立想法，完成先換走原文
+    // 2. 背景整理：AI 清走口水字、修錯字、拆成獨立想法／待辦，完成先換走原文
     setAnalyzing(true);
     try {
       const parts = await ai.splitTranscript(transcript);
@@ -223,8 +228,9 @@ export default function CaptureScreen() {
     const body = text.trim();
     if (!body) {
       await deleteFragment(row.id);
-    } else if (!row.title || row.edited_by_user) {
-      await editFragment(row.id, { title: await ai.titleFor(body), body });
+    } else {
+      // 想法唔使 title —— 淨係存 body
+      await editFragment(row.id, { title: '', body });
     }
     invalidate();
   }, []);
@@ -254,42 +260,32 @@ export default function CaptureScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled">
-        <Pressable onPress={addRow} disabled={recording || analyzing}>
-          <Text style={styles.prompt}>{prompt}</Text>
-        </Pressable>
+        <Text style={styles.prompt}>{prompt}</Text>
 
-        {rows.length > 0 ? (
-          <View style={styles.inbox}>
-            {rows.map((row, i) => (
-              <Row
-                key={row.id}
-                row={row}
-                dimmed={i >= PUSH_BATCH_LIMIT}
-                inputRef={(r) => {
-                  inputRefs.current[row.id] = r;
-                }}
-                onChangeText={async (t) => {
-                  await editFragment(row.id, { body: t });
-                }}
-                onBlurText={(t) => onBlurRow(row, t)}
-                onSubmit={addRow}
-                onDelete={async () => {
-                  await deleteFragment(row.id);
-                  invalidate();
-                }}
-              />
-            ))}
-          </View>
-        ) : (
-          <Pressable
-            onPress={addRow}
-            disabled={recording || analyzing}
-            style={styles.tapToType}
-            accessibilityRole="button"
-            accessibilityLabel="開始打字">
-            <Text style={styles.tapToTypeText}>點呢度打字…</Text>
-          </Pressable>
-        )}
+        {rows.map((row, i) => (
+          <Row
+            key={row.id}
+            row={row}
+            dimmed={i >= PUSH_BATCH_LIMIT}
+            inputRef={(r) => {
+              inputRefs.current[row.id] = r;
+            }}
+            onChangeText={async (t) => {
+              await editFragment(row.id, { body: t });
+            }}
+            onBlurText={(t) => onBlurRow(row, t)}
+            onSubmit={addRow}
+          />
+        ))}
+
+        {/* 大片空白：點就開一行，唔顯示「點呢度打字」／白色卡 */}
+        <Pressable
+          onPress={addRow}
+          disabled={recording || analyzing}
+          style={styles.blankTap}
+          accessibilityRole="button"
+          accessibilityLabel="開始打字"
+        />
 
         {analyzing ? <Text style={styles.analyzing}>整理緊…</Text> : null}
 
@@ -340,7 +336,6 @@ function Row({
   onChangeText,
   onBlurText,
   onSubmit,
-  onDelete,
 }: {
   row: FragmentRow;
   dimmed: boolean;
@@ -348,7 +343,6 @@ function Row({
   onChangeText: (t: string) => Promise<void>;
   onBlurText: (t: string) => Promise<void>;
   onSubmit: () => Promise<void>;
-  onDelete: () => Promise<void>;
 }) {
   const [text, setText] = useState(row.body);
 
@@ -370,19 +364,14 @@ function Row({
         multiline
         submitBehavior="submit"
         returnKeyType="next"
-        placeholder="諗到啲乜？"
-        placeholderTextColor={C.textFaint}
         style={styles.rowInput}
       />
-      <Pressable onPress={onDelete} hitSlop={10}>
-        <Text style={styles.rowDelete}>−</Text>
-      </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: C.bg },
+  root: { flex: 1, backgroundColor: '#FFFFFF' },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -399,29 +388,28 @@ const styles = StyleSheet.create({
   },
   pushText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   scroll: { flex: 1 },
-  scrollContent: { paddingHorizontal: S.lg, paddingBottom: S.xl },
+  scrollContent: { flexGrow: 1, paddingHorizontal: S.lg, paddingBottom: S.xl },
   prompt: { fontSize: 20, fontWeight: '600', color: C.text, marginBottom: S.lg },
-  inbox: { backgroundColor: C.card, borderRadius: R.card, paddingVertical: S.xs },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingHorizontal: S.md,
-    paddingVertical: 10,
+    paddingVertical: 8,
     gap: S.sm,
   },
   rowDimmed: { opacity: 0.45 },
   rowAudio: { fontSize: 11, color: C.textFaint, paddingTop: 3 },
-  rowInput: { flex: 1, fontSize: 15, lineHeight: 21, color: C.text, padding: 0 },
-  rowDelete: { fontSize: 18, color: C.textFaint, paddingHorizontal: 4 },
+  rowInput: {
+    flex: 1,
+    fontSize: 15,
+    lineHeight: 22,
+    color: C.text,
+    padding: 0,
+    margin: 0,
+    backgroundColor: 'transparent',
+  },
+  blankTap: { flexGrow: 1, minHeight: 180 },
   analyzing: { marginTop: S.md, color: C.textDim, fontSize: 13 },
   overflowHint: { marginTop: S.md, color: C.textFaint, fontSize: 12 },
-  tapToType: {
-    backgroundColor: C.card,
-    borderRadius: R.card,
-    paddingHorizontal: S.md,
-    paddingVertical: 14,
-  },
-  tapToTypeText: { fontSize: 15, color: C.textFaint },
   idleArea: { alignItems: 'center', paddingVertical: S.md, gap: S.sm },
   hint: { textAlign: 'center', fontSize: 12, color: C.textFaint, paddingHorizontal: S.xl },
   recordArea: { alignItems: 'center', paddingBottom: S.lg, gap: S.md },
@@ -455,7 +443,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sideBtnLight: { backgroundColor: C.card },
+  sideBtnLight: { backgroundColor: C.subcard },
   sideBtnDark: { backgroundColor: C.ink },
   sideGlyphDark: { fontSize: 17, color: C.textDim },
   sideGlyphLight: { fontSize: 17, color: '#fff' },

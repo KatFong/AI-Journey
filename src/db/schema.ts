@@ -58,7 +58,11 @@ async function openWithRecovery(): Promise<SQLite.SQLiteDatabase> {
 
 export async function initDb(): Promise<SQLite.SQLiteDatabase> {
   const s = state();
-  if (s.db) return s.db;
+  if (s.db) {
+    // HMR／已開庫都要再跑一次 —— 否則新加嘅 column 唔會補上
+    await migrate();
+    return s.db;
+  }
   if (s.init) return s.init;
 
   s.init = (async () => {
@@ -131,6 +135,7 @@ export async function migrate() {
       order_index INTEGER NOT NULL,
       title TEXT NOT NULL DEFAULT '',
       body TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'thought',
       edited_by_user INTEGER NOT NULL DEFAULT 0,
       audio_path TEXT,
       audio_ms INTEGER,
@@ -173,7 +178,58 @@ export async function migrate() {
       reason TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    -- 待辦：Push 分析出嚟嘅 to-do（同知識卡分開）
+    CREATE TABLE IF NOT EXISTS todos (
+      id TEXT PRIMARY KEY NOT NULL,
+      body TEXT NOT NULL,
+      done INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      source_fragment_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
+
+  // 舊庫升級：用 PRAGMA 檢查，唔好靠 try/catch（HMR 時 CREATE IF NOT EXISTS 唔會改舊表）
+  await ensureFragmentKindColumn();
+  await ensureTodoSortOrderColumn();
+}
+
+/**
+ * 補 fragments.kind —— 公開畀 repo 喺寫入前再 call 一次，
+ * 因為 RootLayout 只 init 一次，HMR 換咗 INSERT 語句都唔會重跑 migrate。
+ */
+let fragmentKindReady = false;
+
+export async function ensureFragmentKindColumn() {
+  if (fragmentKindReady) return;
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(fragments)`);
+  if (!cols.some((c) => c.name === 'kind')) {
+    // 唔用 NOT NULL：舊 SQLite / expo-sqlite 對 ADD COLUMN NOT NULL 偶發唔穩
+    await db.runAsync(`ALTER TABLE fragments ADD COLUMN kind TEXT DEFAULT 'thought'`);
+    await db.runAsync(`UPDATE fragments SET kind = 'thought' WHERE kind IS NULL`);
+  }
+  fragmentKindReady = true;
+}
+
+/** 待辦排序欄 —— 舊庫可能冇 */
+let todoSortReady = false;
+
+export async function ensureTodoSortOrderColumn() {
+  if (todoSortReady) return;
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(todos)`);
+  if (!cols.some((c) => c.name === 'sort_order')) {
+    await db.runAsync(`ALTER TABLE todos ADD COLUMN sort_order INTEGER DEFAULT 0`);
+    // 用 created_at 填初始次序（舊→新 = 細→大，新加嘅排後面）
+    const rows = await db.getAllAsync<{ id: string }>(
+      `SELECT id FROM todos ORDER BY created_at ASC`,
+    );
+    for (let i = 0; i < rows.length; i++) {
+      await db.runAsync(`UPDATE todos SET sort_order = ? WHERE id = ?`, [i + 1, rows[i].id]);
+    }
+  }
+  todoSortReady = true;
 }
 
 export function nowISO() {

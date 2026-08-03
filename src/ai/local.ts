@@ -14,6 +14,9 @@ const STOP = new Set([
   'the', 'a', 'an', 'is', 'to', 'of', 'and', 'i', 'it', 'that', 'this',
 ]);
 
+const TODO_RE =
+  /^(記住|記得|要去|要做|記得要|唔好唔記得|todo\b|to-?do\b|\[ \]|☐|□)|^(買|約|打去|交|寄|預約|報名|繳|交返)/i;
+
 function tokenize(text: string): Set<string> {
   const out = new Set<string>();
   const lower = text.toLowerCase();
@@ -51,7 +54,18 @@ function sharedTerms(a: Set<string>, b: Set<string>, limit = 3): string[] {
 
 function makeTitle(body: string): string {
   const firstLine = body.split(/[\n。！？.!?]/)[0].trim();
-  return firstLine.length <= 18 ? firstLine || '未命名想法' : `${firstLine.slice(0, 18)}…`;
+  return firstLine.length <= 18 ? firstLine || '未命名知識卡' : `${firstLine.slice(0, 18)}…`;
+}
+
+function looksLikeTodo(body: string): boolean {
+  const t = body.trim();
+  if (t.length > 80) return false; // 長段通常係想法，唔係單一 to-do
+  return TODO_RE.test(t) || /要去|記得|記得要|記得買/.test(t);
+}
+
+function changelogFrom(body: string): string {
+  const line = body.split(/[\n。！？.!?]/)[0].trim();
+  return line.length <= 24 ? line || '新補充' : `${line.slice(0, 24)}…`;
 }
 
 /** 將卡片嘅 title + body + change log title 併埋做比對用嘅文本 */
@@ -75,7 +89,12 @@ export const localProvider: AIProvider = {
       else merged.push(c);
     }
 
-    return merged.map((body) => ({ title: makeTitle(body), body }));
+    // 想法唔使 title；kind 用啟發式分 thought / todo
+    return merged.map((body) => ({
+      title: '',
+      body,
+      kind: looksLikeTodo(body) ? ('todo' as const) : ('thought' as const),
+    }));
   },
 
   async titleFor(body) {
@@ -86,7 +105,22 @@ export const localProvider: AIProvider = {
     const ideaTokens = ideas.map((i) => ({ idea: i, tokens: tokenize(ideaCorpus(i)) }));
 
     return fragments.map<MergeSuggestion>((f) => {
-      const fTokens = tokenize(`${f.title}\n${f.body}`);
+      const kind = f.kind ?? 'thought';
+
+      // 待辦：唔併入知識卡
+      if (kind === 'todo') {
+        return {
+          fragment: f,
+          action: 'create_todo',
+          target: null,
+          confidence: 0.9,
+          rationale: '睇落係一件要做嘅事',
+          merged_body: null,
+          changelog_title: changelogFrom(f.body),
+        };
+      }
+
+      const fTokens = tokenize(f.body);
 
       let best: { idea: IdeaWithUpdates; score: number; tokens: Set<string> } | null = null;
       for (const { idea, tokens } of ideaTokens) {
@@ -104,10 +138,10 @@ export const localProvider: AIProvider = {
           target: null,
           confidence,
           rationale: best
-            ? '同現有卡片唔算夾，開新卡穩陣啲'
-            : '仲未有其他卡片可以夾',
+            ? '同現有知識卡唔算夾，開新卡穩陣啲'
+            : '仲未有其他知識卡可以夾',
           merged_body: null,
-          changelog_title: f.title,
+          changelog_title: changelogFrom(f.body),
         };
       }
 
@@ -122,7 +156,7 @@ export const localProvider: AIProvider = {
           : '內容主題相近',
         // 本地版唔識重寫，只做安全嘅追加；Claude 版會真正融合改寫
         merged_body: `${best.idea.body.trim()}\n\n${f.body.trim()}`.trim(),
-        changelog_title: f.title,
+        changelog_title: changelogFrom(f.body),
       };
     });
   },

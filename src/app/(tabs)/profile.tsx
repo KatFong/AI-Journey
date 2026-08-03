@@ -3,14 +3,14 @@ import { useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { IdeaCard } from '@/components/IdeaCard';
+import { ThoughtCard, useThoughtGroups } from '@/components/ThoughtCard';
 import {
   datesWithActivity,
   exportCapturesJson,
   inboxCount,
-  listIdeasForDate,
+  listThoughtsForDate,
   overrideRate,
-  type IdeaWithUpdates,
+  type ThoughtEntry,
 } from '@/db/repo';
 import {
   WEEKDAY_ZH,
@@ -31,7 +31,7 @@ import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { syncConfigured, syncNow } from '@/sync';
 import { C, R, S } from '@/theme/tokens';
 
-/** 日記式視圖（PRD §5.1b）—— 首頁係 feed，按日睇返自己寫過乜就喺呢度。 */
+/** 日記式視圖（PRD §5.1b）—— 按日睇**想法** timeline；知識卡 title 包住每條想法。首頁先係知識卡 feed。 */
 export default function ProfileScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -53,8 +53,12 @@ export default function ProfileScreen() {
     [anchor, expanded],
   );
   const marked = useAsyncQuery(() => datesWithActivity(range[0], range[1]), [range, version], new Set());
-  const items = useAsyncQuery(() => listIdeasForDate(selected), [selected, version], [] as IdeaWithUpdates[]);
-  const stats = useAsyncQuery(async () => {
+  const items = useAsyncQuery(
+    () => listThoughtsForDate(selected),
+    [selected, version],
+    [] as ThoughtEntry[],
+  );
+  const groups = useThoughtGroups(items);  const stats = useAsyncQuery(async () => {
     const [{ total, overrode }, inbox] = await Promise.all([overrideRate(), inboxCount()]);
     return {
       decisions: total,
@@ -67,7 +71,7 @@ export default function ProfileScreen() {
     setAnchor(expanded ? addMonths(anchor, dir) : addDays(anchor, dir * 7));
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 40 }}>
+    <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 120 }}>
       <View style={[styles.header, { paddingTop: insets.top + S.sm }]}>
         <Text style={styles.headerTitle}>我</Text>
       </View>
@@ -141,11 +145,15 @@ export default function ProfileScreen() {
         <Text style={styles.syncStatus}>填返正確版本，跑 scripts/cer.mjs 量準確度</Text>
       </Pressable>
 
-      {items.length === 0 ? (
+      {groups.length === 0 ? (
         <Text style={styles.empty}>呢日冇記錄</Text>
       ) : (
-        items.map((i) => (
-          <IdeaCard key={i.id} idea={i} onPress={() => router.push(`/idea/${i.id}`)} />
+        groups.map((g) => (
+          <ThoughtCard
+            key={g.idea_id}
+            group={g}
+            onPress={() => router.push(`/idea/${g.idea_id}`)}
+          />
         ))
       )}
     </ScrollView>

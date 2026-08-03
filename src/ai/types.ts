@@ -1,14 +1,18 @@
 import type { IdeaWithUpdates } from '@/db/repo';
 
+export type FragmentKind = 'thought' | 'todo';
+
 export type Fragment = {
   id: string;
+  /** 想法唔使標題；知識卡 title 喺 create_idea 時先生成 */
   title: string;
   body: string;
+  kind?: FragmentKind;
   audio_path?: string | null;
   audio_ms?: number | null;
 };
 
-export type MergeAction = 'merge_into_idea' | 'create_idea';
+export type MergeAction = 'merge_into_idea' | 'create_idea' | 'create_todo';
 
 export type MergeSuggestion = {
   fragment: Fragment;
@@ -27,11 +31,13 @@ export type MergeSuggestion = {
  */
 export type AIProvider = {
   name: string;
-  /** [C] 將一段逐字稿拆成多個獨立想法 */
-  splitTranscript(transcript: string): Promise<Omit<Fragment, 'id'>[]>;
-  /** [D]+[E] 每個 fragment 判斷併入邊張卡定開新卡 */
+  /** [C] 將一段逐字稿拆成多個獨立想法／待辦（唔使 title） */
+  splitTranscript(
+    transcript: string,
+  ): Promise<Omit<Fragment, 'id'>[]>;
+  /** [D]+[E] 每個 fragment 判斷併入邊張知識卡、開新卡、定變成待辦 */
   suggestMerges(fragments: Fragment[], ideas: IdeaWithUpdates[]): Promise<MergeSuggestion[]>;
-  /** 打字模式：淨係要一個 title */
+  /** 開新知識卡時先用：由 body 抽一個 title */
   titleFor(body: string): Promise<string>;
 };
 
