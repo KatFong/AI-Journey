@@ -1,5 +1,11 @@
 import type { IdeaWithUpdates } from '@/db/repo';
 import { CONFIDENCE_FLOOR, type AIProvider, type Fragment, type MergeSuggestion } from './types';
+import {
+  beginAiUsageBatch,
+  endAiUsageBatch,
+  recordAiUsage,
+  type TokenUsage,
+} from './usageDebug';
 
 /**
  * Remote AI provider（經 Supabase Edge Function → OpenAI）。
@@ -40,6 +46,12 @@ function pickCandidates(fragment: Fragment, ideas: IdeaWithUpdates[], limit = 10
     .map((s) => s.idea);
 }
 
+type AiEnvelope<T> = {
+  result?: T;
+  usage?: TokenUsage;
+  model?: string;
+} & T;
+
 async function callAI<T>(action: string, payload: unknown): Promise<T> {
   const res = await fetch(ENDPOINT, {
     method: 'POST',
@@ -52,7 +64,24 @@ async function callAI<T>(action: string, payload: unknown): Promise<T> {
   if (!res.ok) {
     throw new Error(`AI ${action} 失敗 (${res.status}): ${await res.text()}`);
   }
-  return (await res.json()) as T;
+
+  const raw = (await res.json()) as AiEnvelope<T>;
+
+  // 新 envelope：{ result, usage, model }；舊版直接回 result 物件都兼容
+  const hasEnvelope =
+    raw &&
+    typeof raw === 'object' &&
+    'result' in raw &&
+    raw.result !== undefined &&
+    ('usage' in raw || 'model' in raw);
+
+  const result = (hasEnvelope ? raw.result : raw) as T;
+
+  if (hasEnvelope && raw.usage) {
+    await recordAiUsage(action, raw.model ?? 'unknown', raw.usage);
+  }
+
+  return result;
 }
 
 export const claudeProvider: AIProvider = {
@@ -76,74 +105,79 @@ export const claudeProvider: AIProvider = {
 
   async suggestMerges(fragments, ideas) {
     const results: MergeSuggestion[] = [];
+    beginAiUsageBatch('合併判斷');
 
-    // 逐個 fragment 判斷；每個只帶自己嘅候選卡入 context
-    for (const fragment of fragments) {
-      if (fragment.kind === 'todo') {
-        results.push({
-          fragment,
-          action: 'create_todo',
-          target: null,
-          confidence: 0.9,
-          rationale: '睇落係一件要做嘅事',
-          merged_body: null,
-          changelog_title: fragment.body.slice(0, 24),
+    try {
+      // 逐個 fragment 判斷；每個只帶自己嘅候選卡入 context
+      for (const fragment of fragments) {
+        if (fragment.kind === 'todo') {
+          results.push({
+            fragment,
+            action: 'create_todo',
+            target: null,
+            confidence: 0.9,
+            rationale: '睇落係一件要做嘅事',
+            merged_body: null,
+            changelog_title: fragment.body.slice(0, 24),
+          });
+          continue;
+        }
+
+        const candidates = pickCandidates(fragment, ideas);
+
+        const out = await callAI<{
+          action: 'merge_into_idea' | 'create_idea' | 'create_todo';
+          target_idea_id: string | null;
+          confidence: number;
+          rationale: string;
+          merged_body: string | null;
+          changelog_title: string;
+        }>('merge', {
+          fragment: { title: fragment.title, body: fragment.body, kind: fragment.kind ?? 'thought' },
+          candidates: candidates.map((c) => ({
+            id: c.id,
+            title: c.title,
+            body: c.body,
+            recent_changes: c.updates.slice(0, 3).map((u) => u.title),
+          })),
         });
-        continue;
-      }
 
-      const candidates = pickCandidates(fragment, ideas);
+        const target = out.target_idea_id
+          ? (candidates.find((c) => c.id === out.target_idea_id) ?? null)
+          : null;
 
-      const out = await callAI<{
-        action: 'merge_into_idea' | 'create_idea' | 'create_todo';
-        target_idea_id: string | null;
-        confidence: number;
-        rationale: string;
-        merged_body: string | null;
-        changelog_title: string;
-      }>('merge', {
-        fragment: { title: fragment.title, body: fragment.body, kind: fragment.kind ?? 'thought' },
-        candidates: candidates.map((c) => ({
-          id: c.id,
-          title: c.title,
-          body: c.body,
-          recent_changes: c.updates.slice(0, 3).map((u) => u.title),
-        })),
-      });
+        if (out.action === 'create_todo') {
+          results.push({
+            fragment,
+            action: 'create_todo',
+            target: null,
+            confidence: out.confidence,
+            rationale: out.rationale,
+            merged_body: null,
+            changelog_title: out.changelog_title || fragment.body.slice(0, 24),
+          });
+          continue;
+        }
 
-      const target = out.target_idea_id
-        ? (candidates.find((c) => c.id === out.target_idea_id) ?? null)
-        : null;
+        // 低信心強制降級為開新卡（PRD §6[E]）—— 客戶端再把關一次，唔淨係信 LLM
+        const lowConfidence = out.confidence < CONFIDENCE_FLOOR;
+        const action =
+          out.action === 'merge_into_idea' && target && !lowConfidence
+            ? 'merge_into_idea'
+            : 'create_idea';
 
-      if (out.action === 'create_todo') {
         results.push({
           fragment,
-          action: 'create_todo',
-          target: null,
+          action,
+          target: action === 'merge_into_idea' ? target : null,
           confidence: out.confidence,
-          rationale: out.rationale,
-          merged_body: null,
-          changelog_title: out.changelog_title || fragment.body.slice(0, 24),
+          rationale: lowConfidence ? '唔太肯定，所以開新卡' : out.rationale,
+          merged_body: action === 'merge_into_idea' ? out.merged_body : null,
+          changelog_title: out.changelog_title || fragment.title || fragment.body.slice(0, 24),
         });
-        continue;
       }
-
-      // 低信心強制降級為開新卡（PRD §6[E]）—— 客戶端再把關一次，唔淨係信 LLM
-      const lowConfidence = out.confidence < CONFIDENCE_FLOOR;
-      const action =
-        out.action === 'merge_into_idea' && target && !lowConfidence
-          ? 'merge_into_idea'
-          : 'create_idea';
-
-      results.push({
-        fragment,
-        action,
-        target: action === 'merge_into_idea' ? target : null,
-        confidence: out.confidence,
-        rationale: lowConfidence ? '唔太肯定，所以開新卡' : out.rationale,
-        merged_body: action === 'merge_into_idea' ? out.merged_body : null,
-        changelog_title: out.changelog_title || fragment.title || fragment.body.slice(0, 24),
-      });
+    } finally {
+      await endAiUsageBatch();
     }
 
     return results;

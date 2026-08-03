@@ -3,16 +3,21 @@ import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
   ScrollView,
   Share,
   StyleSheet,
   Text,
+  TextInput,
   View,
+  Keyboard,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/Icon';
+import { CalendarNav } from '@/components/CalendarNav';
+import { DismissKeyboard } from '@/components/DismissKeyboard';
 import { ThoughtCard, useThoughtGroups } from '@/components/ThoughtCard';
 import {
   datesWithActivity,
@@ -36,6 +41,12 @@ import {
   toLocalDate,
   weekDates,
 } from '@/lib/date';
+import {
+  applyRwaImport,
+  parseRwaImport,
+  summarizeImport,
+  templateJson,
+} from '@/lib/rwaImport';
 import { invalidate, useDbVersion } from '@/state/store';
 import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { syncConfigured, syncNow } from '@/sync';
@@ -51,6 +62,9 @@ export default function ProfileScreen() {
   const [expanded, setExpanded] = useState(false);
   const [anchor, setAnchor] = useState(() => toLocalDate());
   const [syncBusy, setSyncBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importDraft, setImportDraft] = useState('');
 
   const days = useMemo(
     () => (expanded ? monthGrid(anchor) : weekDates(startOfWeek(anchor))),
@@ -91,6 +105,41 @@ export default function ProfileScreen() {
     await Share.share({ message: json });
   };
 
+  const shareImportTemplate = async () => {
+    await Share.share({
+      message: templateJson(),
+      title: 'rwa-import-template.json',
+    });
+  };
+
+  const runImportText = async (raw: string) => {
+    const parsed = parseRwaImport(raw);
+    const result = await applyRwaImport(parsed);
+    invalidate();
+    setImportOpen(false);
+    setImportDraft('');
+    Alert.alert('匯入完成', summarizeImport(result));
+  };
+
+  const confirmImport = async () => {
+    if (importBusy) return;
+    setImportBusy(true);
+    try {
+      await runImportText(importDraft);
+    } catch (e) {
+      Alert.alert('匯入失敗', e instanceof Error ? e.message : String(e));
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const openImport = () => {
+    setImportDraft('');
+    setImportOpen(true);
+  };
+
+  const fillTemplate = () => setImportDraft(templateJson());
+
   const runSync = async () => {
     if (syncBusy) return;
     setSyncBusy(true);
@@ -101,17 +150,44 @@ export default function ProfileScreen() {
   };
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 40 }}>
+    <DismissKeyboard>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={{ paddingBottom: 40 }}
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled"
+      onScrollBeginDrag={Keyboard.dismiss}>
       <View style={[styles.header, { paddingTop: insets.top + S.sm }]}>
         <Text style={styles.headerTitle}>我</Text>
         <View style={styles.headerActions}>
+          <Pressable
+            onPress={shareImportTemplate}
+            hitSlop={10}
+            style={styles.headerIconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="下載匯入 template">
+            <Icon name="download" size={20} color={C.textDim} />
+          </Pressable>
+          <Pressable
+            onPress={openImport}
+            disabled={importBusy}
+            hitSlop={10}
+            style={styles.headerIconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="匯入資料">
+            {importBusy ? (
+              <ActivityIndicator size="small" color={C.textDim} />
+            ) : (
+              <Icon name="upload" size={20} color={C.textDim} />
+            )}
+          </Pressable>
           <Pressable
             onPress={exportTranscripts}
             hitSlop={10}
             style={styles.headerIconBtn}
             accessibilityRole="button"
             accessibilityLabel="匯出逐字稿">
-            <Icon name="file-text" size={20} color={C.textDim} />
+            <Icon name="share" size={20} color={C.textDim} />
           </Pressable>
           {syncConfigured ? (
             <Pressable
@@ -131,19 +207,54 @@ export default function ProfileScreen() {
         </View>
       </View>
 
-      <View style={styles.nav}>
-        <Pressable onPress={() => shift(-1)} hitSlop={12}>
-          <Text style={styles.navArrow}>‹</Text>
-        </Pressable>
-        <Pressable onPress={() => setExpanded((v) => !v)} hitSlop={8}>
-          <Text style={styles.navLabel}>
-            {monthLabel(anchor)} {expanded ? '▴' : '▾'}
+      <Modal
+        visible={importOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setImportOpen(false)}>
+        <View style={[styles.importSheet, { paddingTop: insets.top + S.md }]}>
+          <View style={styles.importTop}>
+            <Text style={styles.importTitle}>匯入資料</Text>
+            <Pressable onPress={() => setImportOpen(false)} hitSlop={12}>
+              <Icon name="x" size={22} color={C.textDim} />
+            </Pressable>
+          </View>
+          <Text style={styles.importHint}>
+            貼上 rwa-import JSON（可先撳 ↓ 分享 template，改完再貼返嚟）。
           </Text>
-        </Pressable>
-        <Pressable onPress={() => shift(1)} hitSlop={12}>
-          <Text style={styles.navArrow}>›</Text>
-        </Pressable>
-      </View>
+          <Pressable onPress={fillTemplate} style={styles.importLink}>
+            <Text style={styles.importLinkText}>填入空白 template</Text>
+          </Pressable>
+          <TextInput
+            value={importDraft}
+            onChangeText={setImportDraft}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={'{\n  "format": "rwa-import",\n  ...\n}'}
+            placeholderTextColor={C.textFaint}
+            style={styles.importInput}
+            textAlignVertical="top"
+          />
+          <Pressable
+            onPress={confirmImport}
+            disabled={importBusy || !importDraft.trim()}
+            style={[
+              styles.importBtn,
+              (!importDraft.trim() || importBusy) && styles.importBtnDisabled,
+            ]}>
+            <Text style={styles.importBtnText}>{importBusy ? '匯入緊…' : '確認匯入'}</Text>
+          </Pressable>
+        </View>
+      </Modal>
+
+      <CalendarNav
+        label={monthLabel(anchor)}
+        expanded={expanded}
+        onPrev={() => shift(-1)}
+        onNext={() => shift(1)}
+        onLabelPress={() => setExpanded((v) => !v)}
+      />
 
       <View style={styles.weekHead}>
         {WEEKDAY_ZH.map((w) => (
@@ -196,6 +307,7 @@ export default function ProfileScreen() {
         ))
       )}
     </ScrollView>
+    </DismissKeyboard>
   );
 }
 
@@ -229,15 +341,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  nav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: S.xl,
-    paddingBottom: S.sm,
-  },
-  navArrow: { fontSize: 24, color: C.textDim, paddingHorizontal: S.sm },
-  navLabel: { fontSize: 14, color: C.text, fontWeight: '600' },
   weekHead: { flexDirection: 'row', paddingHorizontal: S.md },
   weekHeadCell: { flex: 1, textAlign: 'center', fontSize: 11, color: C.textFaint },
   grid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: S.md, paddingBottom: S.md },
@@ -268,4 +371,38 @@ const styles = StyleSheet.create({
   statValue: { fontSize: 20, fontWeight: '700', color: C.text },
   statLabel: { fontSize: 11, color: C.textFaint },
   empty: { textAlign: 'center', color: C.textFaint, marginTop: S.xl, fontSize: 14 },
+  importSheet: {
+    flex: 1,
+    backgroundColor: C.bg,
+    paddingHorizontal: S.lg,
+    paddingBottom: S.xl,
+  },
+  importTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: S.sm,
+  },
+  importTitle: { fontSize: 20, fontWeight: '700', color: C.text },
+  importHint: { fontSize: 13, lineHeight: 18, color: C.textDim, marginBottom: S.sm },
+  importLink: { alignSelf: 'flex-start', marginBottom: S.sm },
+  importLinkText: { fontSize: 13, fontWeight: '600', color: C.purple },
+  importInput: {
+    flex: 1,
+    backgroundColor: C.card,
+    borderRadius: R.card,
+    padding: S.md,
+    fontSize: 13,
+    lineHeight: 18,
+    color: C.text,
+  },
+  importBtn: {
+    marginTop: S.md,
+    backgroundColor: C.ink,
+    borderRadius: R.pill,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  importBtnDisabled: { opacity: 0.4 },
+  importBtnText: { color: '#fff', fontSize: 15, fontWeight: '600' },
 });

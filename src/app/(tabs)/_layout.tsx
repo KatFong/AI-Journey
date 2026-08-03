@@ -1,5 +1,5 @@
 import { Tabs } from 'expo-router';
-import { Platform, StyleSheet } from 'react-native';
+import { Keyboard, Platform, StyleSheet } from 'react-native';
 
 import { CaptureTabButton } from '@/components/CaptureTabButton';
 import { Icon } from '@/components/Icon';
@@ -8,6 +8,11 @@ import { C } from '@/theme/tokens';
 export default function TabsLayout() {
   return (
     <Tabs
+      screenListeners={{
+        tabPress: () => {
+          Keyboard.dismiss();
+        },
+      }}
       screenOptions={{
         headerShown: false,
         tabBarShowLabel: false,

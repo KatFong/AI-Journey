@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   Alert,
+  Keyboard,
   Modal,
   Pressable,
   ScrollView,
@@ -12,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { DismissKeyboard } from '@/components/DismissKeyboard';
 import {
   archiveIdea,
   deleteUpdate,
@@ -19,11 +21,13 @@ import {
   getIdea,
   markUpdateRead,
   promoteUpdate,
+  unarchiveIdea,
   updateIdea,
   type Update,
 } from '@/db/repo';
 import { relativeTime } from '@/lib/date';
 import { invalidate, useDbVersion } from '@/state/store';
+import { offerUndo } from '@/state/undo';
 import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { C, R, S, cardShadow } from '@/theme/tokens';
 
@@ -54,9 +58,10 @@ export default function IdeaDetail() {
   }
 
   return (
+    <DismissKeyboard>
     <View style={styles.root}>
       <View style={[styles.topBar, { paddingTop: insets.top + S.sm }]}>
-        <Pressable onPress={() => router.back()} hitSlop={12}>
+        <Pressable onPress={() => { Keyboard.dismiss(); router.back(); }} hitSlop={12}>
           <Text style={styles.back}>‹ 返回</Text>
         </Pressable>
         <Pressable
@@ -68,8 +73,15 @@ export default function IdeaDetail() {
                 text: '封存',
                 style: 'destructive',
                 onPress: async () => {
-                  await archiveIdea(idea.id);
+                  const ideaId = idea.id;
+                  await archiveIdea(ideaId);
                   invalidate();
+                  offerUndo({
+                    message: '已封存知識卡',
+                    undo: async () => {
+                      await unarchiveIdea(ideaId);
+                    },
+                  });
                   router.back();
                 },
               },
@@ -79,7 +91,11 @@ export default function IdeaDetail() {
         </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScrollBeginDrag={Keyboard.dismiss}>
         <TextInput
           defaultValue={idea.title}
           onEndEditing={(e) => save({ title: e.nativeEvent.text })}
@@ -130,6 +146,7 @@ export default function IdeaDetail() {
         onChanged={() => invalidate()}
       />
     </View>
+    </DismissKeyboard>
   );
 }
 

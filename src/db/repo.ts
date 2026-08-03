@@ -1,5 +1,14 @@
 import { toLocalDate, type LocalDate } from '@/lib/date';
-import { db, ensureFragmentKindColumn, ensureTodoSortOrderColumn, newId, nowISO } from './schema';
+import {
+  db,
+  ensureFragmentKindColumn,
+  ensureTodoDayColumns,
+  ensureTodoDeadlineColumn,
+  ensureTodoLaneColumns,
+  ensureTodoSortOrderColumn,
+  newId,
+  nowISO,
+} from './schema';
 
 
 
@@ -541,67 +550,210 @@ export async function markFragmentPushed(id: string) {
   await db.runAsync(`UPDATE fragments SET state = 'pushed' WHERE id = ?`, [id]);
 }
 
+export type TodoLane = 'main' | 'side' | 'misc';
+
+export const TODO_LANE_LABEL: Record<TodoLane, string> = {
+  main: '主線',
+  side: '支線',
+  misc: '雜項',
+};
+
 export type TodoRow = {
   id: string;
   body: string;
   done: number;
   sort_order: number;
   source_fragment_id: string | null;
+  /** 未完成所屬日（YYYY-MM-DD）；跨日會 rollover 去今日 */
+  day: string;
+  /** 完成當日（YYYY-MM-DD）；未完成為 null */
+  done_day: string | null;
+  /** 主線／支線／雜項 */
+  lane: TodoLane;
+  /** 子任務：指向主線根任務；根為 null */
+  parent_id: string | null;
+  /** 截止日 YYYY-MM-DD；未設為 null */
+  deadline: string | null;
   created_at: string;
   updated_at: string;
 };
 
+export type TodoDayStats = { done: number; total: number };
+
+function normalizeLane(v: unknown): TodoLane {
+  return v === 'main' || v === 'side' || v === 'misc' ? v : 'misc';
+}
+
+function mapTodoRow(r: TodoRow): TodoRow {
+  return {
+    ...r,
+    lane: normalizeLane(r.lane),
+    parent_id: r.parent_id ?? null,
+    deadline: r.deadline ?? null,
+  };
+}
+
+/** 未完成且 day < 今日 → 搬去今日（每日開 app／入待辦 tab 時 call） */
+export async function rolloverOpenTodosToToday(today = toLocalDate()): Promise<number> {
+  await ensureTodoLaneColumns();
+  const r = await db.runAsync(
+    `UPDATE todos SET day = ?, updated_at = ? WHERE done = 0 AND day IS NOT NULL AND day < ?`,
+    [today, nowISO(), today],
+  );
+  return r.changes;
+}
+
 export async function createTodo(input: {
   body: string;
   source_fragment_id?: string | null;
+  day?: string;
+  lane?: TodoLane;
+  parent_id?: string | null;
+  deadline?: string | null;
 }): Promise<string> {
-  await ensureTodoSortOrderColumn();
+  await ensureTodoLaneColumns();
+  await ensureTodoDeadlineColumn();
   const id = newId('todo');
   const at = nowISO();
+  const day = input.day ?? toLocalDate();
+  let lane = normalizeLane(input.lane ?? 'misc');
+  let parentId = input.parent_id ?? null;
+  const deadline = input.deadline?.trim() || null;
+
+  if (parentId) {
+    const parent = await db.getFirstAsync<TodoRow>(`SELECT * FROM todos WHERE id = ?`, [parentId]);
+    if (!parent || parent.parent_id || normalizeLane(parent.lane) !== 'main') {
+      parentId = null;
+    } else {
+      lane = 'main';
+    }
+  }
+
   const next =
     ((await db.getFirstAsync<{ m: number | null }>(
-      `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0`,
+      parentId
+        ? `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0 AND parent_id = ?`
+        : `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0 AND day = ? AND parent_id IS NULL AND lane = ?`,
+      parentId ? [parentId] : [day, lane],
     ))?.m ?? 0) + 1;
+
   await db.runAsync(
-    `INSERT INTO todos (id, body, done, sort_order, source_fragment_id, created_at, updated_at)
-     VALUES (?, ?, 0, ?, ?, ?, ?)`,
-    [id, input.body.trim(), next, input.source_fragment_id ?? null, at, at],
+    `INSERT INTO todos (id, body, done, sort_order, source_fragment_id, day, done_day, lane, parent_id, deadline, created_at, updated_at)
+     VALUES (?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+    [id, input.body.trim(), next, input.source_fragment_id ?? null, day, lane, parentId, deadline, at, at],
   );
   return id;
 }
 
-export async function listOpenTodos(): Promise<TodoRow[]> {
-  await ensureTodoSortOrderColumn();
-  return await db.getAllAsync<TodoRow>(
-    `SELECT * FROM todos WHERE done = 0 ORDER BY sort_order ASC, created_at ASC`,
-  );
+export async function listOpenTodos(day?: string, lane?: TodoLane | 'all'): Promise<TodoRow[]> {
+  await ensureTodoLaneColumns();
+  const d = day ?? toLocalDate();
+  const rows =
+    !lane || lane === 'all'
+      ? await db.getAllAsync<TodoRow>(
+          `SELECT * FROM todos WHERE done = 0 AND day = ? ORDER BY sort_order ASC, created_at ASC`,
+          [d],
+        )
+      : await db.getAllAsync<TodoRow>(
+          `SELECT * FROM todos WHERE done = 0 AND day = ? AND lane = ?
+           ORDER BY sort_order ASC, created_at ASC`,
+          [d, lane],
+        );
+  return rows.map(mapTodoRow);
 }
 
-/** 最近完成嘅（預設 20 條），畀「已完成」區用 */
+/** 某日完成咗嘅待辦 */
+export async function listDoneTodosForDay(
+  day: string,
+  lane?: TodoLane | 'all',
+): Promise<TodoRow[]> {
+  await ensureTodoLaneColumns();
+  const rows =
+    !lane || lane === 'all'
+      ? await db.getAllAsync<TodoRow>(
+          `SELECT * FROM todos WHERE done = 1 AND done_day = ? ORDER BY updated_at DESC`,
+          [day],
+        )
+      : await db.getAllAsync<TodoRow>(
+          `SELECT * FROM todos WHERE done = 1 AND done_day = ? AND lane = ?
+           ORDER BY updated_at DESC`,
+          [day, lane],
+        );
+  return rows.map(mapTodoRow);
+}
+
+/** @deprecated 用 listDoneTodosForDay */
 export async function listDoneTodos(limit = 20): Promise<TodoRow[]> {
-  await ensureTodoSortOrderColumn();
-  return await db.getAllAsync<TodoRow>(
+  await ensureTodoLaneColumns();
+  const rows = await db.getAllAsync<TodoRow>(
     `SELECT * FROM todos WHERE done = 1 ORDER BY updated_at DESC LIMIT ?`,
     [limit],
   );
+  return rows.map(mapTodoRow);
 }
 
-export async function setTodoDone(id: string, done: boolean) {
-  await ensureTodoSortOrderColumn();
+export async function setTodoDone(id: string, done: boolean, onDay?: string) {
+  await ensureTodoLaneColumns();
+  const day = onDay ?? toLocalDate();
   if (done) {
-    await db.runAsync(`UPDATE todos SET done = 1, updated_at = ? WHERE id = ?`, [nowISO(), id]);
+    await db.runAsync(
+      `UPDATE todos SET done = 1, done_day = ?, updated_at = ? WHERE id = ?`,
+      [day, nowISO(), id],
+    );
+    // 完成主線根 → 一併完成未完成子女
+    await db.runAsync(
+      `UPDATE todos SET done = 1, done_day = ?, updated_at = ? WHERE parent_id = ? AND done = 0`,
+      [day, nowISO(), id],
+    );
     return;
   }
-  // 反剔：放返未完成列表尾
+
+  // 復原永遠落返「今日」未完成列表（過去日冇 open list）
+  const today = toLocalDate();
+  const row = await db.getFirstAsync<TodoRow>(`SELECT * FROM todos WHERE id = ?`, [id]);
+  if (!row) return;
+  const lane = normalizeLane(row.lane);
+  let parentId = row.parent_id ?? null;
+
+  // parent 已刪／仍係已完成 → 升為根，唔好匿喺完成咗嘅樹下面
+  if (parentId) {
+    const parent = await db.getFirstAsync<TodoRow>(`SELECT * FROM todos WHERE id = ?`, [parentId]);
+    if (!parent || parent.done === 1) parentId = null;
+  }
+
   const next =
     ((await db.getFirstAsync<{ m: number | null }>(
-      `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0`,
+      parentId
+        ? `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0 AND parent_id = ?`
+        : `SELECT MAX(sort_order) AS m FROM todos WHERE done = 0 AND day = ? AND parent_id IS NULL AND lane = ?`,
+      parentId ? [parentId] : [today, lane],
     ))?.m ?? 0) + 1;
-  await db.runAsync(`UPDATE todos SET done = 0, sort_order = ?, updated_at = ? WHERE id = ?`, [
-    next,
+
+  await db.runAsync(
+    `UPDATE todos SET done = 0, done_day = NULL, day = ?, parent_id = ?, sort_order = ?, updated_at = ?
+     WHERE id = ?`,
+    [today, parentId, next, nowISO(), id],
+  );
+}
+
+export async function setTodoDeadline(id: string, deadline: string | null) {
+  await ensureTodoDeadlineColumn();
+  const value = deadline?.trim() || null;
+  await db.runAsync(`UPDATE todos SET deadline = ?, updated_at = ? WHERE id = ?`, [
+    value,
     nowISO(),
     id,
   ]);
+}
+
+export async function listTodoChildren(parentId: string): Promise<TodoRow[]> {
+  await ensureTodoLaneColumns();
+  await ensureTodoDeadlineColumn();
+  const rows = await db.getAllAsync<TodoRow>(
+    `SELECT * FROM todos WHERE parent_id = ? ORDER BY done ASC, sort_order ASC, created_at ASC`,
+    [parentId],
+  );
+  return rows.map(mapTodoRow);
 }
 
 export async function editTodo(id: string, body: string) {
@@ -617,13 +769,59 @@ export async function editTodo(id: string, body: string) {
   ]);
 }
 
-export async function deleteTodo(id: string) {
-  await db.runAsync(`DELETE FROM todos WHERE id = ?`, [id]);
+export async function setTodoLane(id: string, lane: TodoLane) {
+  await ensureTodoLaneColumns();
+  const row = await db.getFirstAsync<TodoRow>(`SELECT * FROM todos WHERE id = ?`, [id]);
+  if (!row) return;
+  const next = normalizeLane(lane);
+
+  // 子任務跟主線；改非主線會升為根
+  if (row.parent_id && next !== 'main') {
+    await db.runAsync(
+      `UPDATE todos SET lane = ?, parent_id = NULL, updated_at = ? WHERE id = ?`,
+      [next, nowISO(), id],
+    );
+    return;
+  }
+
+  // 主線根改去支線／雜項 → 子女升為根並跟新 lane？升為獨立雜項根
+  if (!row.parent_id && normalizeLane(row.lane) === 'main' && next !== 'main') {
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(`UPDATE todos SET lane = ?, updated_at = ? WHERE id = ?`, [
+        next,
+        nowISO(),
+        id,
+      ]);
+      await db.runAsync(
+        `UPDATE todos SET parent_id = NULL, lane = ?, updated_at = ? WHERE parent_id = ?`,
+        [next, nowISO(), id],
+      );
+    });
+    return;
+  }
+
+  await db.runAsync(`UPDATE todos SET lane = ?, updated_at = ? WHERE id = ?`, [
+    next,
+    nowISO(),
+    id,
+  ]);
 }
 
-/** 拖曳排序後寫返 sort_order */
+export async function deleteTodo(id: string) {
+  await ensureTodoLaneColumns();
+  await db.withTransactionAsync(async () => {
+    // 刪根 → 子女升為根
+    await db.runAsync(`UPDATE todos SET parent_id = NULL, updated_at = ? WHERE parent_id = ?`, [
+      nowISO(),
+      id,
+    ]);
+    await db.runAsync(`DELETE FROM todos WHERE id = ?`, [id]);
+  });
+}
+
+/** 拖曳排序後寫返 sort_order（只應排未完成） */
 export async function reorderTodos(orderedIds: string[]) {
-  await ensureTodoSortOrderColumn();
+  await ensureTodoLaneColumns();
   await db.withTransactionAsync(async () => {
     for (let i = 0; i < orderedIds.length; i++) {
       await db.runAsync(`UPDATE todos SET sort_order = ?, updated_at = ? WHERE id = ?`, [
@@ -635,10 +833,132 @@ export async function reorderTodos(orderedIds: string[]) {
   });
 }
 
-/** @deprecated 用 listOpenTodos / listDoneTodos */
+/** 拖曳後同時寫 parent_id / lane / sort_order */
+export async function applyTodoTreeOrder(
+  placements: {
+    id: string;
+    parent_id: string | null;
+    sort_order: number;
+    lane: TodoLane;
+  }[],
+) {
+  await ensureTodoLaneColumns();
+  await db.withTransactionAsync(async () => {
+    const at = nowISO();
+    for (const p of placements) {
+      await db.runAsync(
+        `UPDATE todos SET parent_id = ?, sort_order = ?, lane = ?, updated_at = ? WHERE id = ?`,
+        [p.parent_id, p.sort_order, p.lane, at, p.id],
+      );
+    }
+  });
+}
+
+/** 日曆範圍內每日：完成數／當日全部（完成＋未完成） */
+export async function todoStatsByDay(
+  from: string,
+  to: string,
+): Promise<Map<string, TodoDayStats>> {
+  await ensureTodoLaneColumns();
+  const map = new Map<string, TodoDayStats>();
+  const openRows = await db.getAllAsync<{ day: string; n: number }>(
+    `SELECT day, COUNT(*) AS n FROM todos
+     WHERE done = 0 AND day IS NOT NULL AND day >= ? AND day <= ?
+     GROUP BY day`,
+    [from, to],
+  );
+  const doneRows = await db.getAllAsync<{ done_day: string; n: number }>(
+    `SELECT done_day, COUNT(*) AS n FROM todos
+     WHERE done = 1 AND done_day IS NOT NULL AND done_day >= ? AND done_day <= ?
+     GROUP BY done_day`,
+    [from, to],
+  );
+  for (const r of openRows) {
+    const cur = map.get(r.day) ?? { done: 0, total: 0 };
+    cur.total += r.n;
+    map.set(r.day, cur);
+  }
+  for (const r of doneRows) {
+    const cur = map.get(r.done_day) ?? { done: 0, total: 0 };
+    cur.done += r.n;
+    cur.total += r.n;
+    map.set(r.done_day, cur);
+  }
+  return map;
+}
+
+export async function getTodo(id: string): Promise<TodoRow | null> {
+  await ensureTodoLaneColumns();
+  await ensureTodoDeadlineColumn();
+  const row = await db.getFirstAsync<TodoRow>(`SELECT * FROM todos WHERE id = ?`, [id]);
+  return row ? mapTodoRow(row) : null;
+}
+
+export async function restoreTodo(row: TodoRow): Promise<void> {
+  await ensureTodoLaneColumns();
+  await ensureTodoDeadlineColumn();
+  await db.runAsync(
+    `INSERT OR REPLACE INTO todos
+      (id, body, done, sort_order, source_fragment_id, day, done_day, lane, parent_id, deadline, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id,
+      row.body,
+      row.done,
+      row.sort_order,
+      row.source_fragment_id,
+      row.day,
+      row.done_day,
+      normalizeLane(row.lane),
+      row.parent_id,
+      row.deadline ?? null,
+      row.created_at,
+      nowISO(),
+    ],
+  );
+}
+
+export async function getFragment(id: string): Promise<FragmentRow | null> {
+  await ensureFragmentKindColumn();
+  const row = await db.getFirstAsync<FragmentRow>(`SELECT * FROM fragments WHERE id = ?`, [id]);
+  if (!row) return null;
+  return { ...row, kind: row.kind === 'todo' ? 'todo' : 'thought' };
+}
+
+export async function restoreFragment(row: FragmentRow): Promise<void> {
+  await ensureFragmentKindColumn();
+  await db.runAsync(
+    `INSERT OR REPLACE INTO fragments
+      (id, capture_id, order_index, title, body, kind, edited_by_user, audio_path, audio_ms, state, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id,
+      row.capture_id,
+      row.order_index,
+      row.title,
+      row.body,
+      row.kind === 'todo' ? 'todo' : 'thought',
+      row.edited_by_user,
+      row.audio_path,
+      row.audio_ms,
+      row.state,
+      row.created_at,
+    ],
+  );
+}
+
+export async function unarchiveIdea(id: string) {
+  await db.runAsync(`UPDATE ideas SET status = 'active', updated_at = ? WHERE id = ?`, [
+    nowISO(),
+    id,
+  ]);
+}
+
+/** @deprecated 用 listOpenTodos / listDoneTodosForDay */
 export async function listTodos(includeDone = false) {
   if (includeDone) {
-    return await db.getAllAsync<TodoRow>(`SELECT * FROM todos ORDER BY sort_order ASC`);
+    const rows = await db.getAllAsync<TodoRow>(`SELECT * FROM todos ORDER BY sort_order ASC`);
+    return rows.map(mapTodoRow);
   }
   return listOpenTodos();
 }

@@ -1,0 +1,40 @@
+{
+  "format": "rwa-import",
+  "version": 1,
+  "knowledge_cards": [
+    {
+      "title": "產品方向",
+      "body": "想做一個用講嘅記低想法嘅 app，本地優先。",
+      "updates": [
+        {
+          "title": "改咗定位",
+          "body": "唔做雲筆記，改做語音 → 知識卡 merge。"
+        }
+      ]
+    }
+  ],
+  "thoughts": [
+    {
+      "body": "呢個 feature 幾 work，可以再 polish 下",
+      "kind": "thought"
+    },
+    {
+      "body": "聽日要寄信俾律師",
+      "kind": "todo"
+    }
+  ],
+  "todos": [
+    {
+      "body": "買牛奶",
+      "done": false,
+      "lane": "misc"
+    },
+    {
+      "body": "交報告",
+      "done": true,
+      "day": "2026-08-01",
+      "done_day": "2026-08-01",
+      "lane": "main"
+    }
+  ]
+}

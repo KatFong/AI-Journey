@@ -1,12 +1,10 @@
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
+  Keyboard,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -25,27 +23,22 @@ import {
   useSpeechRecognitionEvent,
   type AsrCapability,
 } from '@/asr';
+import { DismissKeyboard } from '@/components/DismissKeyboard';
 import { Icon } from '@/components/Icon';
 import {
-  PUSH_BATCH_LIMIT,
   addToInbox,
   createCapture,
-  deleteFragment,
-  editFragment,
-  listInbox,
   replaceFragmentWithParts,
   saveCaptureTranscript,
-  type FragmentRow,
 } from '@/db/repo';
-import { capturePrompt, formatDuration } from '@/lib/date';
-import { invalidate, useDbVersion } from '@/state/store';
-import { useAsyncQuery } from '@/state/useAsyncQuery';
+import { formatDuration } from '@/lib/date';
+import { invalidate } from '@/state/store';
 import { C, R, S, cardShadow } from '@/theme/tokens';
 
 /**
- * Capture 頁 ＝ 紀錄區（PRD §5.4）。
- * 上面列表就係所有未 Push 嘅想法，跨 session 保留；語音同打字入嚟嘅唔分區。
- * `?autostart=1` → 入嚟即刻開始錄音（FAB 長按）。
+ * Capture ＝ 專門錄音 UI。
+ * 咪掣：短按 → 鎖定錄音（出 stop 掣再 cut）；長按 → 按住錄，鬆開即 cut。
+ * `?autostart=1` → 入嚟即刻鎖定錄音（FAB 長按）。
  */
 export default function CaptureScreen() {
   const router = useRouter();
@@ -54,16 +47,17 @@ export default function CaptureScreen() {
     ? params.autostart[0]
     : params.autostart;
   const insets = useSafeAreaInsets();
-  const version = useDbVersion();
-
-  const rows = useAsyncQuery(() => listInbox(), [version], [] as FragmentRow[]);
-  const prompt = useMemo(() => capturePrompt(), []);
 
   const [cap, setCap] = useState<AsrCapability | null>(null);
   const [recording, setRecording] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [partial, setPartial] = useState('');
   const [elapsed, setElapsed] = useState(0);
+  /** dictation／打字模式：今次 session 嘅草稿（唔載入舊 inbox） */
+  const [draft, setDraft] = useState('');
+  const [typingMode, setTypingMode] = useState(false);
+  /** locked＝短按鎖定，要撳 stop；hold＝長按按住，鬆開就停 */
+  const [recordMode, setRecordMode] = useState<'locked' | 'hold' | null>(null);
 
   const finalRef = useRef('');
   const audioRef = useRef<string | null>(null);
@@ -71,9 +65,12 @@ export default function CaptureScreen() {
   const startedAtRef = useRef(0);
   const keepRef = useRef(true);
   const capRef = useRef<AsrCapability | null>(null);
-  const inputRefs = useRef<Record<string, TextInput | null>>({});
-  const startRef = useRef<() => Promise<void>>(async () => {});
+  const draftRef = useRef<TextInput | null>(null);
+  const startRef = useRef<(mode: 'locked' | 'hold') => Promise<void>>(async () => {});
   const recordingRef = useRef(false);
+  const recordModeRef = useRef<'locked' | 'hold' | null>(null);
+  /** 長按鬆開早過 ASR start → 開始後即刻停 */
+  const holdReleasedRef = useRef(false);
 
   useEffect(() => {
     capRef.current = cap;
@@ -83,20 +80,15 @@ export default function CaptureScreen() {
     detectCapability().then(setCap);
   }, []);
 
-  // 計時器：ASR 唔會報時長，自己數
   useEffect(() => {
     if (!recording) return;
     const t = setInterval(() => setElapsed(Date.now() - startedAtRef.current), 250);
     return () => clearInterval(t);
   }, [recording]);
 
-  /* ------------------------------ 打字 / dictation ------------------------------ */
-
-  /** 開一行新嘅想法並 focus —— 打字同鍵盤 dictation 都係行呢條路；唔使 title */
-  const addRow = useCallback(async () => {
-    const id = await addToInbox({ title: '', body: '', edited_by_user: true });
-    invalidate();
-    requestAnimationFrame(() => inputRefs.current[id]?.focus());
+  const openTyping = useCallback(() => {
+    setTypingMode(true);
+    requestAnimationFrame(() => draftRef.current?.focus());
   }, []);
 
   /* ------------------------------ ASR 事件 ------------------------------ */
@@ -110,20 +102,19 @@ export default function CaptureScreen() {
   useSpeechRecognitionEvent('result', (e) => {
     const text = e.results?.[0]?.transcript ?? '';
     setPartial(text);
-    // isFinal 嘅片段先累積落最終逐字稿；interim 只係畀眼睇
     if (e.isFinal && text) finalRef.current = `${finalRef.current}${text}`.trim();
   });
 
   useSpeechRecognitionEvent('audioend', (e) => {
-    // web worker/SQLite 只接受 string；唔好把 Promise / Blob 塞入 DB
     audioRef.current = typeof e.uri === 'string' ? e.uri : null;
   });
 
   useSpeechRecognitionEvent('error', (e) => {
-    if (e.error === 'no-speech') return; // 靜咗一陣唔算錯
+    if (e.error === 'no-speech') return;
     recordingRef.current = false;
+    recordModeRef.current = null;
     setRecording(false);
-    // interrupted = 電話／Siri／系統搶咗 mic，或者先前播錄音改壞咗 session
+    setRecordMode(null);
     if (e.error === 'interrupted') {
       Alert.alert('錄音被打斷', '可能係電話、Siri，或者啱啱播緊錄音。再撳一次咪試下。');
       return;
@@ -133,50 +124,63 @@ export default function CaptureScreen() {
 
   useSpeechRecognitionEvent('end', () => {
     recordingRef.current = false;
+    recordModeRef.current = null;
     setRecording(false);
+    setRecordMode(null);
     void finalize();
   });
 
   /* ------------------------------ 錄音流程 ------------------------------ */
 
-  const start = useCallback(async () => {
-    if (recordingRef.current) return;
-    const capability = cap ?? (await detectCapability());
-    setCap(capability);
+  const start = useCallback(
+    async (mode: 'locked' | 'hold') => {
+      if (recordingRef.current || analyzing) return;
+      const capability = cap ?? (await detectCapability());
+      setCap(capability);
 
-    // 冇 native module → 開一個空白行畀用戶用鍵盤粒 🎤 講嘢。
-    // 同一個 Apple 引擎，下游 AI 整理完全一樣。
-    if (capability.mode === 'dictation') {
-      await addRow();
-      return;
-    }
+      // 冇 native module → 改用今次 session 打字／鍵盤 🎤
+      if (capability.mode === 'dictation') {
+        openTyping();
+        return;
+      }
 
-    if (!(await requestPermissions())) {
-      Alert.alert('要開權限', '去設定畀 RWA 用麥克風同語音辨識先錄到音。');
-      return;
-    }
+      if (!(await requestPermissions())) {
+        Alert.alert('要開權限', '去設定畀 RWA 用麥克風同語音辨識先錄到音。');
+        return;
+      }
 
-    finalRef.current = '';
-    audioRef.current = null;
-    keepRef.current = true;
-    recordingRef.current = true;
-    setPartial('');
-    setElapsed(0);
-    const captureId = await createCapture('voice');
-    captureIdRef.current = captureId;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    await startSession(capability);
-  }, [cap, addRow]);
+      setTypingMode(false);
+      setDraft('');
+      finalRef.current = '';
+      audioRef.current = null;
+      keepRef.current = true;
+      recordingRef.current = true;
+      recordModeRef.current = mode;
+      setRecordMode(mode);
+      setPartial('');
+      setElapsed(0);
+      const captureId = await createCapture('voice');
+      captureIdRef.current = captureId;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      await startSession(capability);
+
+      // 長按已經鬆手前 ASR 先開始 → 即刻 cut
+      if (mode === 'hold' && holdReleasedRef.current) {
+        keepRef.current = true;
+        stopSession();
+      }
+    },
+    [cap, analyzing, openTyping],
+  );
 
   startRef.current = start;
 
-  // 長按 ＋ → 入 Capture 即刻開錄音模式（每次帶 autostart focus 一次）
   useFocusEffect(
     useCallback(() => {
       if (autostart !== '1') return;
       let cancelled = false;
       const t = setTimeout(() => {
-        if (!cancelled) void startRef.current();
+        if (!cancelled) void startRef.current('locked');
       }, 280);
       return () => {
         cancelled = true;
@@ -185,7 +189,7 @@ export default function CaptureScreen() {
     }, [autostart]),
   );
 
-  /** 錄完之後：存逐字稿 → 交畀 AI 拆成獨立想法 → 落紀錄區 */
+  /** 錄完：存逐字稿 → AI 拆想法入「想法」tab；呢頁保持乾淨 */
   const finalize = useCallback(async () => {
     const rawId = captureIdRef.current;
     captureIdRef.current = null;
@@ -207,7 +211,6 @@ export default function CaptureScreen() {
     });
 
     if (!transcript) {
-      // 錄咗但一個字都認唔到 —— 唔好靜靜地掉咗，收返個錄音等用戶自己聽
       if (uri) {
         await addToInbox({
           title: '',
@@ -221,7 +224,6 @@ export default function CaptureScreen() {
       return;
     }
 
-    // 1. 即刻上屏：原文先入紀錄區，用戶零等待就見到自己講咗乜（想法唔使 title）
     const placeholderId = await addToInbox({
       title: '',
       body: transcript,
@@ -232,7 +234,6 @@ export default function CaptureScreen() {
     invalidate();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    // 2. 背景整理：AI 清走口水字、修錯字、拆成獨立想法／待辦，完成先換走原文
     setAnalyzing(true);
     try {
       const parts = await ai.splitTranscript(transcript);
@@ -241,7 +242,6 @@ export default function CaptureScreen() {
         invalidate();
       }
     } catch (err) {
-      // 整理失敗唔緊要 —— 原文已經喺紀錄區，一個字都冇蝕
       console.warn('整理失敗，保留原文', err);
     } finally {
       setAnalyzing(false);
@@ -254,154 +254,191 @@ export default function CaptureScreen() {
     else abortSession();
   }, []);
 
-  const onBlurRow = useCallback(async (row: FragmentRow, text: string) => {
-    const body = text.trim();
-    if (!body) {
-      await deleteFragment(row.id);
-    } else {
-      // 想法唔使 title —— 淨係存 body
-      await editFragment(row.id, { title: '', body });
+  const onMicPress = useCallback(() => {
+    if (analyzing) return;
+    // 短按：開始鎖定錄音；已鎖定緊就當 stop
+    if (recordingRef.current) {
+      if (recordModeRef.current === 'locked') stop(true);
+      return;
     }
-    invalidate();
-  }, []);
+    holdReleasedRef.current = false;
+    void start('locked');
+  }, [analyzing, start, stop]);
 
-  const canPush = rows.length > 0 && !recording && !analyzing;
-  const overflow = Math.max(0, rows.length - PUSH_BATCH_LIMIT);
+  const onMicLongPress = useCallback(() => {
+    if (analyzing || recordingRef.current) return;
+    holdReleasedRef.current = false;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void start('hold');
+  }, [analyzing, start]);
+
+  const onMicPressOut = useCallback(() => {
+    if (recordModeRef.current !== 'hold') return;
+    holdReleasedRef.current = true;
+    if (recordingRef.current) stop(true);
+  }, [stop]);
+
+  /** 打字／dictation：送出今次草稿入想法，畫面清空 */
+  const commitDraft = useCallback(async () => {
+    const body = draft.trim();
+    if (!body) {
+      setTypingMode(false);
+      setDraft('');
+      return;
+    }
+    setAnalyzing(true);
+    try {
+      const placeholderId = await addToInbox({
+        title: '',
+        body,
+        edited_by_user: true,
+      });
+      invalidate();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      try {
+        const parts = await ai.splitTranscript(body);
+        if (parts.length > 0) {
+          await replaceFragmentWithParts(placeholderId, parts);
+          invalidate();
+        }
+      } catch (err) {
+        console.warn('整理失敗，保留原文', err);
+      }
+    } finally {
+      setDraft('');
+      setTypingMode(false);
+      setAnalyzing(false);
+    }
+  }, [draft]);
+
   const hint = cap ? modeHint(cap) : '';
+  const liveText = recording
+    ? partial || '聽緊…'
+    : analyzing
+      ? 'AI 整理緊…'
+      : typingMode
+        ? null
+        : '撳一下開始 · 長按按住講';
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={[styles.topBar, { paddingTop: insets.top + S.sm }]}>
-        <Pressable onPress={() => router.back()} hitSlop={12} disabled={recording}>
+    <DismissKeyboard>
+    <View style={[styles.root, { paddingTop: insets.top + S.sm, paddingBottom: insets.bottom }]}>
+      <View style={styles.topBar}>
+        <Pressable
+          onPress={() => {
+            Keyboard.dismiss();
+            router.back();
+          }}
+          hitSlop={12}
+          disabled={recording}
+          accessibilityRole="button"
+          accessibilityLabel="關閉">
           <View style={[recording && { opacity: 0.3 }]}>
             <Icon name="x" size={22} color={C.textDim} />
           </View>
         </Pressable>
-        {canPush ? (
-          <Pressable onPress={() => router.push('/review')} hitSlop={12} style={styles.pushBtn}>
-            <Text style={styles.pushText}>Push</Text>
+        {!recording && !analyzing ? (
+          <Pressable
+            onPress={openTyping}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="打字">
+            <Icon name="edit-3" size={20} color={C.textDim} />
           </Pressable>
         ) : (
-          <View />
+          <View style={styles.topSpacer} />
         )}
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled">
-        <Text style={styles.prompt}>{prompt}</Text>
-
-        {rows.map((row, i) => (
-          <Row
-            key={row.id}
-            row={row}
-            dimmed={i >= PUSH_BATCH_LIMIT}
-            inputRef={(r) => {
-              inputRefs.current[row.id] = r;
-            }}
-            onChangeText={async (t) => {
-              await editFragment(row.id, { body: t });
-            }}
-            onBlurText={(t) => onBlurRow(row, t)}
-            onSubmit={addRow}
+      <Pressable style={styles.stage} onPress={Keyboard.dismiss}>
+        {typingMode && !recording ? (
+          <TextInput
+            ref={draftRef}
+            value={draft}
+            onChangeText={setDraft}
+            onSubmitEditing={() => void commitDraft()}
+            multiline
+            autoFocus
+            blurOnSubmit
+            placeholder="寫低而家諗緊嘅…"
+            placeholderTextColor={C.textFaint}
+            style={styles.draftInput}
+            submitBehavior="blurAndSubmit"
+            returnKeyType="done"
+            editable={!analyzing}
           />
-        ))}
-
-        {/* 大片空白：點就開一行，唔顯示「點呢度打字」／白色卡 */}
-        <Pressable
-          onPress={addRow}
-          disabled={recording || analyzing}
-          style={styles.blankTap}
-          accessibilityRole="button"
-          accessibilityLabel="開始打字"
-        />
-
-        {analyzing ? <Text style={styles.analyzing}>AI 整理緊，拆成獨立想法…</Text> : null}
-
-        {overflow > 0 ? (
-          <Text style={styles.overflowHint}>
-            一次最多 Push {PUSH_BATCH_LIMIT} 個，餘下 {overflow} 個會留喺紀錄區
+        ) : (
+          <Text style={[styles.liveText, analyzing && styles.liveMuted]}>{liveText}</Text>
+        )}
+        {recording ? (
+          <Text style={styles.timer}>
+            {formatDuration(elapsed)}
+            {recordMode === 'hold' ? ' · 鬆開即停' : ''}
           </Text>
         ) : null}
-      </ScrollView>
+      </Pressable>
 
-      {recording ? (
-        <View style={styles.recordArea}>
-          <View style={styles.liveCard}>
-            <Text style={styles.liveText}>{partial || '聽緊…'}</Text>
-          </View>
-          <Text style={styles.timer}>{formatDuration(elapsed)}</Text>
-          <View style={styles.controls}>
-            <Pressable onPress={() => stop(false)} style={[styles.sideBtn, styles.sideBtnLight]}>
-              <Icon name="x" size={20} color={C.textDim} />
-            </Pressable>
-            <Pressable onPress={() => stop(true)} style={styles.micBtn}>
-              <View style={styles.stopSquare} />
-            </Pressable>
-            <Pressable onPress={() => stop(true)} style={[styles.sideBtn, styles.sideBtnDark]}>
-              <Icon name="check" size={20} color="#fff" />
-            </Pressable>
-          </View>
+      {typingMode && !recording ? (
+        <View style={styles.controls}>
+          <Pressable
+            onPress={() => {
+              setDraft('');
+              setTypingMode(false);
+            }}
+            style={[styles.sideBtn, styles.sideBtnLight]}
+            disabled={analyzing}>
+            <Icon name="x" size={20} color={C.textDim} />
+          </Pressable>
+          <Pressable
+            onPress={() => void commitDraft()}
+            style={styles.micBtn}
+            disabled={analyzing || !draft.trim()}>
+            <Icon name="check" size={28} color="#fff" />
+          </Pressable>
+          <View style={styles.sideBtn} />
+        </View>
+      ) : recordMode === 'locked' && recording ? (
+        <View style={styles.controls}>
+          <Pressable onPress={() => stop(false)} style={[styles.sideBtn, styles.sideBtnLight]}>
+            <Icon name="x" size={20} color={C.textDim} />
+          </Pressable>
+          <Pressable
+            onPress={() => stop(true)}
+            style={styles.micBtn}
+            accessibilityRole="button"
+            accessibilityLabel="停止錄音">
+            <View style={styles.stopSquare} />
+          </Pressable>
+          <Pressable onPress={() => stop(true)} style={[styles.sideBtn, styles.sideBtnDark]}>
+            <Icon name="check" size={20} color="#fff" />
+          </Pressable>
         </View>
       ) : (
         <View style={styles.idleArea}>
-          {/* 淨係粵語唔齊嗰陣先提示，減少平時干擾 */}
-          {hint && !cap?.isCantonese ? <Text style={styles.hint}>{hint}</Text> : null}
-          <Pressable onPress={start} style={styles.micBtn} disabled={analyzing}>
-            <Icon name="mic" size={28} color="#fff" />
+          {hint && !cap?.isCantonese && !recording ? (
+            <Text style={styles.hint}>{hint}</Text>
+          ) : null}
+          <Pressable
+            onPress={onMicPress}
+            onLongPress={onMicLongPress}
+            onPressOut={onMicPressOut}
+            delayLongPress={200}
+            style={[styles.micBtn, analyzing && styles.micDisabled]}
+            disabled={analyzing}
+            accessibilityRole="button"
+            accessibilityLabel={
+              recording ? '鬆開停止錄音' : '開始錄音。長按按住講，鬆開停止'
+            }>
+            {recording ? (
+              <View style={styles.stopSquare} />
+            ) : (
+              <Icon name="mic" size={28} color="#fff" />
+            )}
           </Pressable>
         </View>
       )}
-      <View style={{ height: insets.bottom }} />
-    </KeyboardAvoidingView>
-  );
-}
-
-/* ------------------------------ 一行 ＝ 一個想法 ------------------------------ */
-
-function Row({
-  row,
-  dimmed,
-  inputRef,
-  onChangeText,
-  onBlurText,
-  onSubmit,
-}: {
-  row: FragmentRow;
-  dimmed: boolean;
-  inputRef: (r: TextInput | null) => void;
-  onChangeText: (t: string) => Promise<void>;
-  onBlurText: (t: string) => Promise<void>;
-  onSubmit: () => Promise<void>;
-}) {
-  const [text, setText] = useState(row.body);
-
-  // AI 整理完會改 body —— 要 sync，唔好留住舊原文同新拆出嚟嘅行疊埋
-  useEffect(() => {
-    setText(row.body);
-  }, [row.body, row.id]);
-
-  return (
-    <View style={[styles.row, dimmed && styles.rowDimmed]}>
-      <TextInput
-        ref={inputRef}
-        value={text}
-        onChangeText={async (t) => {
-          setText(t);
-          await onChangeText(t);
-        }}
-        onBlur={async () => await onBlurText(text)}
-        onSubmitEditing={onSubmit}
-        // 一行一個想法：Enter = 開下一行
-        multiline
-        submitBehavior="submit"
-        returnKeyType="next"
-        style={styles.rowInput}
-      />
     </View>
+    </DismissKeyboard>
   );
 }
 
@@ -414,53 +451,43 @@ const styles = StyleSheet.create({
     paddingHorizontal: S.lg,
     paddingBottom: S.sm,
   },
-  pushBtn: {
-    backgroundColor: C.ink,
-    borderRadius: R.pill,
-    paddingHorizontal: S.lg,
-    paddingVertical: 7,
+  topSpacer: { width: 22, height: 22 },
+  stage: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: S.xl,
+    gap: S.md,
   },
-  pushText: { color: '#fff', fontSize: 14, fontWeight: '600' },
-  scroll: { flex: 1 },
-  scrollContent: { flexGrow: 1, paddingHorizontal: S.lg, paddingBottom: S.xl },
-  prompt: { fontSize: 22, fontWeight: '600', color: C.text, marginBottom: S.xl },
-  row: {
-    paddingVertical: 10,
-  },
-  rowDimmed: { opacity: 0.45 },
-  rowInput: {
-    fontSize: 17,
-    lineHeight: 26,
+  liveText: {
+    fontSize: 22,
+    lineHeight: 32,
+    fontWeight: '500',
     color: C.text,
-    padding: 0,
-    margin: 0,
-    backgroundColor: 'transparent',
-  },
-  blankTap: { flexGrow: 1, minHeight: 180 },
-  analyzing: {
-    marginTop: S.md,
-    color: C.textDim,
-    fontSize: 13,
     textAlign: 'center',
   },
-  overflowHint: { marginTop: S.md, color: C.textFaint, fontSize: 12 },
-  idleArea: { alignItems: 'center', paddingVertical: S.md, gap: S.sm },
-  hint: { textAlign: 'center', fontSize: 11, color: C.textFaint, paddingHorizontal: S.xl },
-  recordArea: { alignItems: 'center', paddingBottom: S.lg, gap: S.md },
-  liveCard: {
-    backgroundColor: C.subcard,
-    borderRadius: R.sub,
-    padding: S.md,
-    marginHorizontal: S.lg,
-    alignSelf: 'stretch',
-    maxHeight: 120,
+  liveMuted: { color: C.textDim, fontWeight: '400' },
+  draftInput: {
+    fontSize: 22,
+    lineHeight: 32,
+    fontWeight: '500',
+    color: C.text,
+    textAlign: 'center',
+    minHeight: 120,
+    padding: 0,
   },
-  liveText: { fontSize: 15, lineHeight: 22, color: C.text },
-  timer: { fontSize: 13, color: C.textDim },
-  controls: { flexDirection: 'row', alignItems: 'center', gap: S.xl },
+  timer: { textAlign: 'center', fontSize: 13, color: C.textDim },
+  idleArea: { alignItems: 'center', paddingVertical: S.lg, gap: S.sm },
+  hint: { textAlign: 'center', fontSize: 11, color: C.textFaint, paddingHorizontal: S.xl },
+  controls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: S.xl,
+    paddingVertical: S.lg,
+  },
   micBtn: {
-    width: 68,
-    height: 68,
+    width: 72,
+    height: 72,
     borderRadius: R.pill,
     backgroundColor: C.ink,
     alignItems: 'center',
@@ -468,6 +495,7 @@ const styles = StyleSheet.create({
     ...cardShadow,
     shadowOpacity: 0.22,
   },
+  micDisabled: { opacity: 0.45 },
   stopSquare: { width: 22, height: 22, borderRadius: 4, backgroundColor: '#fff' },
   sideBtn: {
     width: 44,

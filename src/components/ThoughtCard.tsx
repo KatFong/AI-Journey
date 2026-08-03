@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { Icon } from '@/components/Icon';
 import type { ThoughtEntry } from '@/db/repo';
 import { relativeTime } from '@/lib/date';
 import { C, F, R, S, cardShadow } from '@/theme/tokens';
@@ -79,9 +80,12 @@ export function ThoughtCard({ group, onPressKnowledge }: Props) {
           style={({ pressed }) => [styles.knowledgeSheet, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel={`打開知識卡：${group.knowledge_title}`}>
-          <Text style={styles.knowledgeTitle} numberOfLines={1}>
-            {group.knowledge_title}
-          </Text>
+          <View style={styles.knowledgeTitleRow}>
+            <Icon name="layers" size={11} color={C.textFaint} />
+            <Text style={styles.knowledgeTitle} numberOfLines={1}>
+              {group.knowledge_title}
+            </Text>
+          </View>
         </Pressable>
       ) : null}
 
@@ -136,7 +140,14 @@ const styles = StyleSheet.create({
     ...cardShadow,
     shadowOpacity: 0.03,
   },
+  knowledgeTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '100%',
+  },
   knowledgeTitle: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: '600',
     color: C.textFaint,

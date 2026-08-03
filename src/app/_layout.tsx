@@ -7,6 +7,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { initDb } from '@/db/schema';
 import { seedIfEmpty } from '@/db/seed';
+import { AiDebugHeader } from '@/components/AiDebugHeader';
+import { UndoBar } from '@/components/UndoBar';
 import { C } from '@/theme/tokens';
 
 SplashScreen.preventAutoHideAsync();
@@ -40,6 +42,8 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
+        <AiDebugHeader />
+        <UndoBar />
         <Stack
           screenOptions={{
             headerShown: false,

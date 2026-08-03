@@ -115,6 +115,24 @@ Last-write-wins，按 `updated_at`。單人 app 唔會有真衝突，唔值得�
 
 ---
 
+## 匯入資料
+
+格式：`rwa-import` JSON（version 1）。Template：
+
+- App：「我」tab › 下載 icon（↓）分享 `rwa-import-template.json`
+- Repo：[`assets/rwa-import-template.json`](assets/rwa-import-template.json)
+
+匯入：「我」tab › 上傳 icon（↑）→ 貼上 JSON。會**追加**入庫，唔會清走現有資料。
+（唔使 DocumentPicker／native rebuild。）
+
+| 欄位 | 去邊 |
+|---|---|
+| `knowledge_cards` | 首頁知識卡（可連 `updates`） |
+| `thoughts` | 「想法」inbox（`kind`: `thought` \| `todo`） |
+| `todos` | 「待辦」（可設 `done` / `day` / `done_day`） |
+
+---
+
 ## 量粵語準確度（W1）
 
 1. 錄 10 段真實想法（中英夾雜、有停頓、有改口 —— **唔好讀稿**）

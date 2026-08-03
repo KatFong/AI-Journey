@@ -1,10 +1,11 @@
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
-import { archiveIdea, type IdeaWithUpdates } from '@/db/repo';
+import { archiveIdea, unarchiveIdea, type IdeaWithUpdates } from '@/db/repo';
 import { togglePlay } from '@/lib/audio';
 import { agoLabel, formatDuration, relativeTime } from '@/lib/date';
 import { invalidate } from '@/state/store';
+import { offerUndo } from '@/state/undo';
 import { C, F, R, S, cardShadow } from '@/theme/tokens';
 
 /** 主要係拉丁字 → 用系統 serif；中文／夾雜用系統 sans（PRD §5） */
@@ -33,7 +34,15 @@ export function IdeaCard({ idea, resurfaced, onPress }: Props) {
         text: '封存',
         style: 'destructive',
         onPress: () => {
-          void archiveIdea(idea.id).then(() => invalidate());
+          void archiveIdea(idea.id).then(() => {
+            invalidate();
+            offerUndo({
+              message: '已封存知識卡',
+              undo: async () => {
+                await unarchiveIdea(idea.id);
+              },
+            });
+          });
         },
       },
     ]);

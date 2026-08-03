@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
 import { inboxCount } from '@/db/repo';
@@ -18,6 +18,7 @@ export function CaptureTabButton() {
   const pending = useAsyncQuery(() => inboxCount(), [version], 0);
 
   const openCapture = (recordNow: boolean) => {
+    Keyboard.dismiss();
     if (recordNow) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       router.push({ pathname: '/capture', params: { autostart: '1' } });
@@ -61,8 +62,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 18,
-    borderWidth: 4,
-    borderColor: C.card,
     ...cardShadow,
     shadowOpacity: 0.28,
     shadowRadius: 12,

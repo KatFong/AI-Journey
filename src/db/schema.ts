@@ -1,6 +1,8 @@
 import * as SQLite from 'expo-sqlite';
 import { Platform } from 'react-native';
 
+import { toLocalDate } from '@/lib/date';
+
 /**
  * 本地 SQLite 係 source of truth（offline-first）。
  * 對應 PRD §7 資料模型。Supabase 同步喺 W6 加，屆時每張表加 synced_at。
@@ -186,6 +188,11 @@ export async function migrate() {
       done INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0,
       source_fragment_id TEXT,
+      day TEXT,
+      done_day TEXT,
+      lane TEXT DEFAULT 'misc',
+      parent_id TEXT,
+      deadline TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -194,6 +201,9 @@ export async function migrate() {
   // 舊庫升級：用 PRAGMA 檢查，唔好靠 try/catch（HMR 時 CREATE IF NOT EXISTS 唔會改舊表）
   await ensureFragmentKindColumn();
   await ensureTodoSortOrderColumn();
+  await ensureTodoDayColumns();
+  await ensureTodoLaneColumns();
+  await ensureTodoDeadlineColumn();
 }
 
 /**
@@ -230,6 +240,87 @@ export async function ensureTodoSortOrderColumn() {
     }
   }
   todoSortReady = true;
+}
+
+/**
+ * 待辦按日：day = 未完成所屬日；done_day = 完成當日。
+ * 未完成跨日會 rollover 去今日。
+ */
+let todoDayReady = false;
+
+export async function ensureTodoDayColumns() {
+  if (todoDayReady) return;
+  await ensureTodoSortOrderColumn();
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(todos)`);
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('day')) {
+    await db.runAsync(`ALTER TABLE todos ADD COLUMN day TEXT`);
+  }
+  if (!names.has('done_day')) {
+    await db.runAsync(`ALTER TABLE todos ADD COLUMN done_day TEXT`);
+  }
+  // 舊資料補 day／done_day（用本地日）
+  const rows = await db.getAllAsync<{
+    id: string;
+    done: number;
+    day: string | null;
+    done_day: string | null;
+    created_at: string;
+    updated_at: string;
+  }>(`SELECT id, done, day, done_day, created_at, updated_at FROM todos`);
+  for (const r of rows) {
+    if (r.done === 1) {
+      const doneDay = r.done_day || toLocalDate(new Date(r.updated_at));
+      const day = r.day || doneDay;
+      if (!r.done_day || !r.day) {
+        await db.runAsync(`UPDATE todos SET day = ?, done_day = ? WHERE id = ?`, [
+          day,
+          doneDay,
+          r.id,
+        ]);
+      }
+    } else if (!r.day) {
+      await db.runAsync(`UPDATE todos SET day = ? WHERE id = ?`, [
+        toLocalDate(new Date(r.created_at)),
+        r.id,
+      ]);
+    }
+  }
+  todoDayReady = true;
+}
+
+/**
+ * 主線／支線／雜項 + 子任務（parent_id）。
+ * lane: main | side | misc；只有主線根任務可以有 sub-task。
+ */
+let todoLaneReady = false;
+
+export async function ensureTodoLaneColumns() {
+  if (todoLaneReady) return;
+  await ensureTodoDayColumns();
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(todos)`);
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('lane')) {
+    await db.runAsync(`ALTER TABLE todos ADD COLUMN lane TEXT DEFAULT 'misc'`);
+    await db.runAsync(`UPDATE todos SET lane = 'misc' WHERE lane IS NULL OR lane = ''`);
+  }
+  if (!names.has('parent_id')) {
+    await db.runAsync(`ALTER TABLE todos ADD COLUMN parent_id TEXT`);
+  }
+  todoLaneReady = true;
+}
+
+/** 待辦截止日（YYYY-MM-DD）；可空 */
+let todoDeadlineReady = false;
+
+export async function ensureTodoDeadlineColumn() {
+  if (todoDeadlineReady) return;
+  await ensureTodoLaneColumns();
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(todos)`);
+  if (!cols.some((c) => c.name === 'deadline')) {
+    await db.runAsync(`ALTER TABLE todos ADD COLUMN deadline TEXT`);
+  }
+  todoDeadlineReady = true;
 }
 
 export function nowISO() {

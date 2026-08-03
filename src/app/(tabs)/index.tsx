@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Keyboard, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { DismissKeyboard } from '@/components/DismissKeyboard';
 import { IdeaCard } from '@/components/IdeaCard';
 import { listFeed, markSeen, type FeedItem } from '@/db/repo';
 import { getSessionSeed, invalidate, reshuffleFeed, useDbVersion } from '@/state/store';
@@ -38,6 +39,7 @@ export default function FeedScreen() {
   );
 
   return (
+    <DismissKeyboard>
     <View style={styles.root}>
       <View style={[styles.header, { paddingTop: insets.top + S.sm }]}>
         <Text style={styles.headerTitle}>首頁</Text>
@@ -47,6 +49,9 @@ export default function FeedScreen() {
         data={items}
         keyExtractor={(i) => i.id}
         contentContainerStyle={styles.list}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        onScrollBeginDrag={Keyboard.dismiss}
         onViewableItemsChanged={onViewable}
         viewabilityConfig={{ itemVisiblePercentThreshold: 60, minimumViewTime: 1000 }}
         refreshControl={
@@ -69,6 +74,7 @@ export default function FeedScreen() {
         )}
       />
     </View>
+    </DismissKeyboard>
   );
 }
 

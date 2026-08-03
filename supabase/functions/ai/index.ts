@@ -126,8 +126,19 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+type TokenUsage = {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+};
+
 /** OpenAI Chat Completions + structured outputs（json_schema） */
-async function ask(system: string, user: string, schema: Record<string, unknown>, schemaName: string) {
+async function ask(
+  system: string,
+  user: string,
+  schema: Record<string, unknown>,
+  schemaName: string,
+): Promise<{ result: unknown; usage: TokenUsage; model: string }> {
   if (!OPENAI_KEY) throw new Error('缺少 OPENAI_API_KEY secret');
 
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -161,7 +172,18 @@ async function ask(system: string, user: string, schema: Record<string, unknown>
   const data = await res.json();
   const text = data.choices?.[0]?.message?.content;
   if (!text) throw new Error('模型冇回傳文字');
-  return JSON.parse(text);
+
+  const usage: TokenUsage = {
+    prompt_tokens: Number(data.usage?.prompt_tokens ?? 0),
+    completion_tokens: Number(data.usage?.completion_tokens ?? 0),
+    total_tokens: Number(data.usage?.total_tokens ?? 0),
+  };
+
+  return {
+    result: JSON.parse(text),
+    usage,
+    model: typeof data.model === 'string' ? data.model : MODEL,
+  };
 }
 
 Deno.serve(async (req) => {
@@ -169,11 +191,11 @@ Deno.serve(async (req) => {
 
   try {
     const { action, payload } = await req.json();
-    let out: unknown;
+    let pack: { result: unknown; usage: TokenUsage; model: string };
 
     switch (action) {
       case 'split':
-        out = await ask(
+        pack = await ask(
           SPLIT_SYSTEM,
           `逐字稿：\n\n${payload.transcript}`,
           SPLIT_SCHEMA,
@@ -182,7 +204,7 @@ Deno.serve(async (req) => {
         break;
 
       case 'merge':
-        out = await ask(
+        pack = await ask(
           MERGE_SYSTEM,
           `新想法：\n${JSON.stringify(payload.fragment, null, 2)}\n\n` +
             `現有卡片候選：\n${JSON.stringify(payload.candidates, null, 2)}`,
@@ -192,7 +214,7 @@ Deno.serve(async (req) => {
         break;
 
       case 'title':
-        out = await ask(
+        pack = await ask(
           `幫呢段內容起一個 10 字以內嘅知識卡 title。${LANGUAGE_RULE}`,
           payload.body,
           TITLE_SCHEMA,
@@ -207,9 +229,17 @@ Deno.serve(async (req) => {
         });
     }
 
-    return new Response(JSON.stringify(out), {
-      headers: { ...CORS, 'Content-Type': 'application/json' },
-    });
+    // Envelope：result 係舊 payload；usage／model 畀 debug 計費
+    return new Response(
+      JSON.stringify({
+        result: pack.result,
+        usage: pack.usage,
+        model: pack.model,
+      }),
+      {
+        headers: { ...CORS, 'Content-Type': 'application/json' },
+      },
+    );
   } catch (err) {
     return new Response(JSON.stringify({ error: String(err) }), {
       status: 500,
