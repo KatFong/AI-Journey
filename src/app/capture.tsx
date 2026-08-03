@@ -254,7 +254,9 @@ export default function CaptureScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled">
-        <Text style={styles.prompt}>{prompt}</Text>
+        <Pressable onPress={addRow} disabled={recording || analyzing}>
+          <Text style={styles.prompt}>{prompt}</Text>
+        </Pressable>
 
         {rows.length > 0 ? (
           <View style={styles.inbox}>
@@ -278,7 +280,16 @@ export default function CaptureScreen() {
               />
             ))}
           </View>
-        ) : null}
+        ) : (
+          <Pressable
+            onPress={addRow}
+            disabled={recording || analyzing}
+            style={styles.tapToType}
+            accessibilityRole="button"
+            accessibilityLabel="開始打字">
+            <Text style={styles.tapToTypeText}>點呢度打字…</Text>
+          </Pressable>
+        )}
 
         {analyzing ? <Text style={styles.analyzing}>整理緊…</Text> : null}
 
@@ -310,16 +321,9 @@ export default function CaptureScreen() {
       ) : (
         <View style={styles.idleArea}>
           {hint ? <Text style={styles.hint}>{hint}</Text> : null}
-          <View style={styles.idleRow}>
-            <Pressable onPress={addRow} hitSlop={12} style={styles.kbBtn}>
-              <Text style={styles.kbGlyph}>⌨</Text>
-            </Pressable>
-            <Pressable onPress={start} style={styles.micBtn} disabled={analyzing}>
-              <Text style={styles.micGlyph}>⏺</Text>
-            </Pressable>
-            {/* 影相 MVP 唔實作（PRD §4.2）— 留空位保持三欄對稱 */}
-            <View style={styles.kbBtn} />
-          </View>
+          <Pressable onPress={start} style={styles.micBtn} disabled={analyzing}>
+            <Text style={styles.micGlyph}>⏺</Text>
+          </Pressable>
         </View>
       )}
       <View style={{ height: insets.bottom }} />
@@ -411,8 +415,14 @@ const styles = StyleSheet.create({
   rowDelete: { fontSize: 18, color: C.textFaint, paddingHorizontal: 4 },
   analyzing: { marginTop: S.md, color: C.textDim, fontSize: 13 },
   overflowHint: { marginTop: S.md, color: C.textFaint, fontSize: 12 },
-  idleArea: { paddingVertical: S.md, gap: S.sm },
-  idleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around' },
+  tapToType: {
+    backgroundColor: C.card,
+    borderRadius: R.card,
+    paddingHorizontal: S.md,
+    paddingVertical: 14,
+  },
+  tapToTypeText: { fontSize: 15, color: C.textFaint },
+  idleArea: { alignItems: 'center', paddingVertical: S.md, gap: S.sm },
   hint: { textAlign: 'center', fontSize: 12, color: C.textFaint, paddingHorizontal: S.xl },
   recordArea: { alignItems: 'center', paddingBottom: S.lg, gap: S.md },
   liveCard: {
@@ -449,6 +459,4 @@ const styles = StyleSheet.create({
   sideBtnDark: { backgroundColor: C.ink },
   sideGlyphDark: { fontSize: 17, color: C.textDim },
   sideGlyphLight: { fontSize: 17, color: '#fff' },
-  kbBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  kbGlyph: { fontSize: 22, color: C.textDim },
 });
