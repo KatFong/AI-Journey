@@ -76,7 +76,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   header: { paddingHorizontal: S.lg, paddingBottom: S.md },
   headerTitle: { fontSize: 28, fontWeight: '700', color: C.text },
-  list: { paddingTop: S.xs, paddingBottom: 120 },
+  list: { paddingTop: S.xs, paddingBottom: 40 },
   empty: { paddingTop: 120, alignItems: 'center' },
   emptyText: { color: C.textFaint, fontSize: 15 },
 });

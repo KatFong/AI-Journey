@@ -23,6 +23,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ai, type MergeSuggestion } from '@/ai';
+import { Icon } from '@/components/Icon';
 import {
   PUSH_BATCH_LIMIT,
   createIdea,
@@ -56,8 +57,8 @@ type Phase = 'fan' | 'review' | 'done';
 
 function actionLabel(action: MergeSuggestion['action'], low: boolean): string {
   if (action === 'create_todo') return '加入待辦';
-  if (action === 'merge_into_idea') return low ? '併入知識卡 ⚠️' : '併入知識卡';
-  return low ? '開新知識卡 ⚠️' : '開新知識卡';
+  if (action === 'merge_into_idea') return low ? '併入知識卡 · 低信心' : '併入知識卡';
+  return low ? '開新知識卡 · 低信心' : '開新知識卡';
 }
 
 function actionColors(action: MergeSuggestion['action']): { bg: string; fg: string } {
@@ -454,7 +455,7 @@ export default function ReviewScreen() {
 
             {isMerge && current.target ? (
               <View style={styles.targetBox}>
-                <Text style={styles.targetLabel}>↓ 併入知識卡</Text>
+                <Text style={styles.targetLabel}>併入知識卡</Text>
                 <Text style={styles.targetTitle} numberOfLines={1}>
                   《{current.target.title}》
                 </Text>
@@ -483,10 +484,12 @@ export default function ReviewScreen() {
 
       <View style={[styles.actions, { paddingBottom: insets.bottom + S.lg }]}>
         <Pressable style={[styles.btn, styles.btnGhost]} onPress={cancel}>
-          <Text style={styles.btnGhostText}>✕ 放返列表</Text>
+          <Icon name="x" size={16} color={C.textDim} />
+          <Text style={styles.btnGhostText}>放返列表</Text>
         </Pressable>
         <Pressable style={[styles.btn, styles.btnSolid]} onPress={() => confirm()}>
-          <Text style={styles.btnSolidText}>✓ 確認</Text>
+          <Icon name="check" size={16} color="#fff" />
+          <Text style={styles.btnSolidText}>確認</Text>
         </Pressable>
       </View>
 
@@ -753,8 +756,21 @@ const styles = StyleSheet.create({
   diffBody: { fontSize: 13, lineHeight: 19, color: C.text },
   tapHint: { fontSize: 11, color: C.textFaint, textAlign: 'center' },
 
-  actions: { flexDirection: 'row', gap: S.md, paddingHorizontal: S.xl, paddingTop: S.lg },
-  btn: { flex: 1, borderRadius: R.pill, paddingVertical: 14, alignItems: 'center' },
+  actions: {
+    flexDirection: 'row',
+    gap: S.md,
+    paddingHorizontal: S.xl,
+    paddingTop: S.lg,
+  },
+  btn: {
+    flex: 1,
+    borderRadius: R.pill,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
   btnGhost: { backgroundColor: C.card },
   btnGhostText: { color: C.textDim, fontSize: 15, fontWeight: '600' },
   btnSolid: { backgroundColor: C.ink },

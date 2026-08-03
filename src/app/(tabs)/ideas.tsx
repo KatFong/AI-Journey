@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Icon } from '@/components/Icon';
 import {
   PUSH_BATCH_LIMIT,
   deleteFragment,
@@ -99,7 +100,10 @@ function ThoughtRow({
         {isTodo ? (
           <Text style={styles.todoTag}>將變待辦</Text>
         ) : row.audio_path ? (
-          <Text style={styles.meta}>⏺ {formatDuration(row.audio_ms ?? 0)}</Text>
+          <View style={styles.meta}>
+            <Icon name="mic" size={11} color={C.textFaint} />
+            <Text style={styles.metaText}>{formatDuration(row.audio_ms ?? 0)}</Text>
+          </View>
         ) : (
           <View />
         )}
@@ -107,7 +111,7 @@ function ThoughtRow({
       </View>
       <Text style={styles.body}>{text}</Text>
       <Pressable onPress={onDelete} hitSlop={10} style={styles.delete}>
-        <Text style={styles.deleteText}>−</Text>
+        <Icon name="minus" size={18} color={C.textFaint} />
       </Pressable>
     </View>
   );
@@ -130,7 +134,7 @@ const styles = StyleSheet.create({
   },
   pushText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   sub: { fontSize: 13, lineHeight: 18, color: C.textDim },
-  list: { paddingTop: S.xs, paddingBottom: 120 },
+  list: { paddingTop: S.xs, paddingBottom: 40 },
   card: {
     backgroundColor: C.card,
     borderRadius: R.card,
@@ -156,11 +160,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  meta: { fontSize: 11, color: C.textFaint },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  metaText: { fontSize: 11, color: C.textFaint },
   time: { fontSize: 12, color: C.textFaint },
   body: { fontSize: 15, lineHeight: 22, color: C.text, paddingRight: 20 },
   delete: { position: 'absolute', top: S.md, right: S.md },
-  deleteText: { fontSize: 18, color: C.textFaint },
   empty: { paddingTop: 100, alignItems: 'center', gap: S.md },
   emptyText: { color: C.textFaint, fontSize: 15 },
   emptyCta: {

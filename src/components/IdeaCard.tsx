@@ -1,5 +1,6 @@
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { Icon } from '@/components/Icon';
 import { archiveIdea, type IdeaWithUpdates } from '@/db/repo';
 import { togglePlay } from '@/lib/audio';
 import { agoLabel, formatDuration, relativeTime } from '@/lib/date';
@@ -47,7 +48,10 @@ export function IdeaCard({ idea, resurfaced, onPress }: Props) {
       accessibilityRole="button"
       accessibilityLabel={idea.title}>
       {resurfaced ? (
-        <Text style={styles.resurface}>⟳ {agoLabel(idea.created_at)}</Text>
+        <View style={styles.resurfaceRow}>
+          <Icon name="refresh-cw" size={12} color={C.purple} />
+          <Text style={styles.resurface}>{agoLabel(idea.created_at)}</Text>
+        </View>
       ) : null}
 
       <View style={styles.header}>
@@ -72,9 +76,8 @@ export function IdeaCard({ idea, resurfaced, onPress }: Props) {
           style={styles.audioChip}
           accessibilityRole="button"
           accessibilityLabel="播放錄音">
-          <Text style={styles.audioText}>
-            ⏺ {formatDuration(idea.audio_ms ?? 0)}
-          </Text>
+          <Icon name="mic" size={11} color={C.textDim} />
+          <Text style={styles.audioText}>{formatDuration(idea.audio_ms ?? 0)}</Text>
         </Pressable>
       ) : null}
     </Pressable>
@@ -91,10 +94,15 @@ const styles = StyleSheet.create({
     ...cardShadow,
   },
   pressed: { opacity: 0.9, transform: [{ scale: 0.995 }] },
+  resurfaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: S.sm,
+  },
   resurface: {
     fontSize: 12,
     color: C.purple,
-    marginBottom: S.sm,
     fontWeight: '600',
   },
   header: {
@@ -119,6 +127,9 @@ const styles = StyleSheet.create({
   body: { fontSize: 14, lineHeight: 21, color: C.textDim },
   audioChip: {
     alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     marginTop: S.sm,
     backgroundColor: C.subcard,
     borderRadius: R.pill,

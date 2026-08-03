@@ -58,33 +58,38 @@ export function groupThoughtsByKnowledge(items: ThoughtEntry[]): ThoughtGroup[] 
 
 type Props = {
   group: ThoughtGroup;
-  onPress: () => void;
+  /** 撳知識卡 title（或新建卡本身）→ 打開該張知識卡 */
+  onPressKnowledge: () => void;
 };
 
 /**
  * 「我」timeline：知識卡喺**左上方**包住下面嘅想法。
  * 同一知識卡嘅想法合併；時間在字左邊。
+ * 撳知識卡 title 打開知識卡。
  */
-export function ThoughtCard({ group, onPress }: Props) {
+export function ThoughtCard({ group, onPressKnowledge }: Props) {
   const showWrap = !group.isNewKnowledge;
 
   return (
-    <View
-      style={[styles.wrap, showWrap && { paddingTop: WRAP_PEEK }]}
-      accessibilityRole="button"
-      accessibilityLabel={`${group.knowledge_title}，${group.thoughts.length} 條想法`}>
-      {/* 知識卡層：喺想法上方／後方透出，title 靠左 */}
+    <View style={[styles.wrap, showWrap && { paddingTop: WRAP_PEEK }]}>
+      {/* 知識卡層：title 可撳打開知識卡 */}
       {showWrap ? (
-        <View pointerEvents="none" style={styles.knowledgeSheet}>
+        <Pressable
+          onPress={onPressKnowledge}
+          style={({ pressed }) => [styles.knowledgeSheet, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={`打開知識卡：${group.knowledge_title}`}>
           <Text style={styles.knowledgeTitle} numberOfLines={1}>
             {group.knowledge_title}
           </Text>
-        </View>
+        </Pressable>
       ) : null}
 
       <Pressable
-        onPress={onPress}
-        style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
+        onPress={onPressKnowledge}
+        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+        accessibilityRole="button"
+        accessibilityLabel={`${group.knowledge_title}，${group.thoughts.length} 條想法`}>
         {group.thoughts.map((t, i) => {
           const content = thoughtText(t);
           const bodyFont = isMostlyLatin(content) ? F.serif : F.sans;

@@ -1,68 +1,68 @@
 import { Tabs } from 'expo-router';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
-import { CaptureFab } from '@/components/CaptureFab';
+import { CaptureTabButton } from '@/components/CaptureTabButton';
+import { Icon } from '@/components/Icon';
 import { C } from '@/theme/tokens';
-
-function Icon({ glyph, focused }: { glyph: string; focused: boolean }) {
-  return (
-    <Text style={[styles.icon, { color: focused ? C.ink : C.textFaint }]} allowFontScaling={false}>
-      {glyph}
-    </Text>
-  );
-}
 
 export default function TabsLayout() {
   return (
-    <View style={styles.root}>
-      <Tabs
-        screenOptions={{
-          headerShown: false,
-          tabBarShowLabel: false,
-          tabBarStyle: {
-            backgroundColor: C.card,
-            borderTopColor: C.hairline,
-            borderTopWidth: StyleSheet.hairlineWidth,
-            height: Platform.OS === 'ios' ? 84 : 64,
-            paddingTop: 10,
-          },
-          sceneStyle: { backgroundColor: C.bg },
-        }}>
-        <Tabs.Screen
-          name="index"
-          options={{
-            title: '首頁',
-            tabBarIcon: ({ focused }) => <Icon glyph="⌂" focused={focused} />,
-          }}
-        />
-        <Tabs.Screen
-          name="ideas"
-          options={{
-            title: '想法',
-            tabBarIcon: ({ focused }) => <Icon glyph="◍" focused={focused} />,
-          }}
-        />
-        <Tabs.Screen
-          name="todos"
-          options={{
-            title: '待辦',
-            tabBarIcon: ({ focused }) => <Icon glyph="☑" focused={focused} />,
-          }}
-        />
-        <Tabs.Screen
-          name="profile"
-          options={{
-            title: '我',
-            tabBarIcon: ({ focused }) => <Icon glyph="☺" focused={focused} />,
-          }}
-        />
-      </Tabs>
-      <CaptureFab />
-    </View>
+    <Tabs
+      screenOptions={{
+        headerShown: false,
+        tabBarShowLabel: false,
+        tabBarStyle: {
+          backgroundColor: C.card,
+          borderTopColor: C.hairline,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          height: Platform.OS === 'ios' ? 88 : 68,
+          paddingTop: 8,
+        },
+        sceneStyle: { backgroundColor: C.bg },
+      }}>
+      <Tabs.Screen
+        name="index"
+        options={{
+          title: '首頁',
+          tabBarIcon: ({ focused }) => (
+            <Icon name="home" size={24} color={focused ? C.ink : C.textFaint} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="ideas"
+        options={{
+          title: '想法',
+          tabBarIcon: ({ focused }) => (
+            <Icon name="zap" size={24} color={focused ? C.ink : C.textFaint} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="compose"
+        options={{
+          title: '新增',
+          tabBarButton: () => <CaptureTabButton />,
+        }}
+      />
+      <Tabs.Screen
+        name="todos"
+        options={{
+          title: '待辦',
+          tabBarIcon: ({ focused }) => (
+            <Icon name="check-square" size={24} color={focused ? C.ink : C.textFaint} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="profile"
+        options={{
+          title: '我',
+          tabBarIcon: ({ focused }) => (
+            <Icon name="user" size={24} color={focused ? C.ink : C.textFaint} />
+          ),
+        }}
+      />
+    </Tabs>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1 },
-  icon: { fontSize: 26, lineHeight: 30 },
-});

@@ -13,6 +13,7 @@ import DraggableFlatList, {
 } from 'react-native-draggable-flatlist';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Icon } from '@/components/Icon';
 import {
   createTodo,
   deleteTodo,
@@ -88,9 +89,7 @@ export default function TodosScreen() {
     <View style={styles.root}>
       <View style={[styles.header, { paddingTop: insets.top + S.sm }]}>
         <Text style={styles.headerTitle}>待辦</Text>
-        <Text style={styles.sub}>
-          長按右邊 ☰ 拖動調次序。剔完就收埋。
-        </Text>
+        <Text style={styles.sub}>長按右邊拖手柄調次序。剔完就收埋。</Text>
 
         <TextInput
           value={draft}
@@ -197,7 +196,7 @@ function TodoItem({
         style={[styles.check, isDone && styles.checkOn]}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: isDone }}>
-        {isDone ? <Text style={styles.checkMark}>✓</Text> : null}
+        {isDone ? <Icon name="check" size={14} color="#fff" /> : null}
       </Pressable>
       <View style={styles.rowMain}>
         <TextInput
@@ -221,7 +220,7 @@ function TodoItem({
           hitSlop={8}
           style={styles.handle}
           accessibilityLabel="拖動排序">
-          <Text style={styles.handleGlyph}>☰</Text>
+          <Icon name="menu" size={18} color={C.textFaint} />
         </Pressable>
       ) : null}
     </Pressable>
@@ -242,7 +241,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: C.hairline,
   },
-  list: { paddingBottom: 120 },
+  list: { paddingBottom: 40 },
   empty: { paddingTop: 48, paddingHorizontal: S.xl, alignItems: 'center', gap: S.sm },
   emptyText: { color: C.textFaint, fontSize: 15 },
   emptyHint: { color: C.textFaint, fontSize: 13, textAlign: 'center', lineHeight: 18 },
@@ -275,13 +274,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   checkOn: { backgroundColor: C.ink, borderColor: C.ink },
-  checkMark: { color: '#fff', fontSize: 13, fontWeight: '700' },
   rowMain: { flex: 1, gap: 4 },
   rowBody: { fontSize: 16, lineHeight: 22, color: C.text, padding: 0 },
   rowBodyDone: { color: C.textFaint, textDecorationLine: 'line-through' },
   rowMeta: { fontSize: 11, color: C.textFaint },
   handle: { paddingHorizontal: 4, paddingVertical: 2 },
-  handleGlyph: { fontSize: 18, color: C.textFaint, lineHeight: 24 },
   doneBlock: { marginTop: S.xl, paddingBottom: S.lg },
   doneToggle: { paddingHorizontal: S.lg, paddingVertical: S.sm },
   doneToggleText: { fontSize: 13, color: C.textDim, fontWeight: '600' },

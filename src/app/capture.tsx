@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -25,6 +25,7 @@ import {
   useSpeechRecognitionEvent,
   type AsrCapability,
 } from '@/asr';
+import { Icon } from '@/components/Icon';
 import {
   PUSH_BATCH_LIMIT,
   addToInbox,
@@ -44,9 +45,14 @@ import { C, R, S, cardShadow } from '@/theme/tokens';
 /**
  * Capture 頁 ＝ 紀錄區（PRD §5.4）。
  * 上面列表就係所有未 Push 嘅想法，跨 session 保留；語音同打字入嚟嘅唔分區。
+ * `?autostart=1` → 入嚟即刻開始錄音（FAB 長按）。
  */
 export default function CaptureScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ autostart?: string | string[] }>();
+  const autostart = Array.isArray(params.autostart)
+    ? params.autostart[0]
+    : params.autostart;
   const insets = useSafeAreaInsets();
   const version = useDbVersion();
 
@@ -66,6 +72,8 @@ export default function CaptureScreen() {
   const keepRef = useRef(true);
   const capRef = useRef<AsrCapability | null>(null);
   const inputRefs = useRef<Record<string, TextInput | null>>({});
+  const startRef = useRef<() => Promise<void>>(async () => {});
+  const recordingRef = useRef(false);
 
   useEffect(() => {
     capRef.current = cap;
@@ -95,6 +103,7 @@ export default function CaptureScreen() {
 
   useSpeechRecognitionEvent('start', () => {
     startedAtRef.current = Date.now();
+    recordingRef.current = true;
     setRecording(true);
   });
 
@@ -112,6 +121,7 @@ export default function CaptureScreen() {
 
   useSpeechRecognitionEvent('error', (e) => {
     if (e.error === 'no-speech') return; // 靜咗一陣唔算錯
+    recordingRef.current = false;
     setRecording(false);
     // interrupted = 電話／Siri／系統搶咗 mic，或者先前播錄音改壞咗 session
     if (e.error === 'interrupted') {
@@ -122,6 +132,7 @@ export default function CaptureScreen() {
   });
 
   useSpeechRecognitionEvent('end', () => {
+    recordingRef.current = false;
     setRecording(false);
     void finalize();
   });
@@ -129,6 +140,7 @@ export default function CaptureScreen() {
   /* ------------------------------ 錄音流程 ------------------------------ */
 
   const start = useCallback(async () => {
+    if (recordingRef.current) return;
     const capability = cap ?? (await detectCapability());
     setCap(capability);
 
@@ -147,6 +159,7 @@ export default function CaptureScreen() {
     finalRef.current = '';
     audioRef.current = null;
     keepRef.current = true;
+    recordingRef.current = true;
     setPartial('');
     setElapsed(0);
     const captureId = await createCapture('voice');
@@ -154,6 +167,23 @@ export default function CaptureScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     await startSession(capability);
   }, [cap, addRow]);
+
+  startRef.current = start;
+
+  // 長按 ＋ → 入 Capture 即刻開錄音模式（每次帶 autostart focus 一次）
+  useFocusEffect(
+    useCallback(() => {
+      if (autostart !== '1') return;
+      let cancelled = false;
+      const t = setTimeout(() => {
+        if (!cancelled) void startRef.current();
+      }, 280);
+      return () => {
+        cancelled = true;
+        clearTimeout(t);
+      };
+    }, [autostart]),
+  );
 
   /** 錄完之後：存逐字稿 → 交畀 AI 拆成獨立想法 → 落紀錄區 */
   const finalize = useCallback(async () => {
@@ -245,7 +275,9 @@ export default function CaptureScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.topBar, { paddingTop: insets.top + S.sm }]}>
         <Pressable onPress={() => router.back()} hitSlop={12} disabled={recording}>
-          <Text style={[styles.close, recording && { opacity: 0.3 }]}>✕</Text>
+          <View style={[recording && { opacity: 0.3 }]}>
+            <Icon name="x" size={22} color={C.textDim} />
+          </View>
         </Pressable>
         {canPush ? (
           <Pressable onPress={() => router.push('/review')} hitSlop={12} style={styles.pushBtn}>
@@ -287,7 +319,7 @@ export default function CaptureScreen() {
           accessibilityLabel="開始打字"
         />
 
-        {analyzing ? <Text style={styles.analyzing}>整理緊…</Text> : null}
+        {analyzing ? <Text style={styles.analyzing}>AI 整理緊，拆成獨立想法…</Text> : null}
 
         {overflow > 0 ? (
           <Text style={styles.overflowHint}>
@@ -304,21 +336,22 @@ export default function CaptureScreen() {
           <Text style={styles.timer}>{formatDuration(elapsed)}</Text>
           <View style={styles.controls}>
             <Pressable onPress={() => stop(false)} style={[styles.sideBtn, styles.sideBtnLight]}>
-              <Text style={styles.sideGlyphDark}>✕</Text>
+              <Icon name="x" size={20} color={C.textDim} />
             </Pressable>
             <Pressable onPress={() => stop(true)} style={styles.micBtn}>
               <View style={styles.stopSquare} />
             </Pressable>
             <Pressable onPress={() => stop(true)} style={[styles.sideBtn, styles.sideBtnDark]}>
-              <Text style={styles.sideGlyphLight}>✓</Text>
+              <Icon name="check" size={20} color="#fff" />
             </Pressable>
           </View>
         </View>
       ) : (
         <View style={styles.idleArea}>
-          {hint ? <Text style={styles.hint}>{hint}</Text> : null}
+          {/* 淨係粵語唔齊嗰陣先提示，減少平時干擾 */}
+          {hint && !cap?.isCantonese ? <Text style={styles.hint}>{hint}</Text> : null}
           <Pressable onPress={start} style={styles.micBtn} disabled={analyzing}>
-            <Text style={styles.micGlyph}>⏺</Text>
+            <Icon name="mic" size={28} color="#fff" />
           </Pressable>
         </View>
       )}
@@ -346,11 +379,13 @@ function Row({
 }) {
   const [text, setText] = useState(row.body);
 
+  // AI 整理完會改 body —— 要 sync，唔好留住舊原文同新拆出嚟嘅行疊埋
+  useEffect(() => {
+    setText(row.body);
+  }, [row.body, row.id]);
+
   return (
     <View style={[styles.row, dimmed && styles.rowDimmed]}>
-      {row.audio_path ? (
-        <Text style={styles.rowAudio}>⏺ {formatDuration(row.audio_ms ?? 0)}</Text>
-      ) : null}
       <TextInput
         ref={inputRef}
         value={text}
@@ -360,7 +395,7 @@ function Row({
         }}
         onBlur={async () => await onBlurText(text)}
         onSubmitEditing={onSubmit}
-        // 一行一個想法：Enter = 開下一行，而唔係換行（PRD §5.4 狀態 C）
+        // 一行一個想法：Enter = 開下一行
         multiline
         submitBehavior="submit"
         returnKeyType="next"
@@ -379,7 +414,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: S.lg,
     paddingBottom: S.sm,
   },
-  close: { fontSize: 20, color: C.textDim },
   pushBtn: {
     backgroundColor: C.ink,
     borderRadius: R.pill,
@@ -389,29 +423,29 @@ const styles = StyleSheet.create({
   pushText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   scroll: { flex: 1 },
   scrollContent: { flexGrow: 1, paddingHorizontal: S.lg, paddingBottom: S.xl },
-  prompt: { fontSize: 20, fontWeight: '600', color: C.text, marginBottom: S.lg },
+  prompt: { fontSize: 22, fontWeight: '600', color: C.text, marginBottom: S.xl },
   row: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: 8,
-    gap: S.sm,
+    paddingVertical: 10,
   },
   rowDimmed: { opacity: 0.45 },
-  rowAudio: { fontSize: 11, color: C.textFaint, paddingTop: 3 },
   rowInput: {
-    flex: 1,
-    fontSize: 15,
-    lineHeight: 22,
+    fontSize: 17,
+    lineHeight: 26,
     color: C.text,
     padding: 0,
     margin: 0,
     backgroundColor: 'transparent',
   },
   blankTap: { flexGrow: 1, minHeight: 180 },
-  analyzing: { marginTop: S.md, color: C.textDim, fontSize: 13 },
+  analyzing: {
+    marginTop: S.md,
+    color: C.textDim,
+    fontSize: 13,
+    textAlign: 'center',
+  },
   overflowHint: { marginTop: S.md, color: C.textFaint, fontSize: 12 },
   idleArea: { alignItems: 'center', paddingVertical: S.md, gap: S.sm },
-  hint: { textAlign: 'center', fontSize: 12, color: C.textFaint, paddingHorizontal: S.xl },
+  hint: { textAlign: 'center', fontSize: 11, color: C.textFaint, paddingHorizontal: S.xl },
   recordArea: { alignItems: 'center', paddingBottom: S.lg, gap: S.md },
   liveCard: {
     backgroundColor: C.subcard,
@@ -421,7 +455,7 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     maxHeight: 120,
   },
-  liveText: { fontSize: 14, lineHeight: 20, color: C.textDim },
+  liveText: { fontSize: 15, lineHeight: 22, color: C.text },
   timer: { fontSize: 13, color: C.textDim },
   controls: { flexDirection: 'row', alignItems: 'center', gap: S.xl },
   micBtn: {
@@ -434,7 +468,6 @@ const styles = StyleSheet.create({
     ...cardShadow,
     shadowOpacity: 0.22,
   },
-  micGlyph: { color: '#fff', fontSize: 26 },
   stopSquare: { width: 22, height: 22, borderRadius: 4, backgroundColor: '#fff' },
   sideBtn: {
     width: 44,
@@ -445,6 +478,4 @@ const styles = StyleSheet.create({
   },
   sideBtnLight: { backgroundColor: C.subcard },
   sideBtnDark: { backgroundColor: C.ink },
-  sideGlyphDark: { fontSize: 17, color: C.textDim },
-  sideGlyphLight: { fontSize: 17, color: '#fff' },
 });

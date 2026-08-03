@@ -1,8 +1,18 @@
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Icon } from '@/components/Icon';
 import { ThoughtCard, useThoughtGroups } from '@/components/ThoughtCard';
 import {
   datesWithActivity,
@@ -40,6 +50,7 @@ export default function ProfileScreen() {
   const [selected, setSelected] = useState(() => toLocalDate());
   const [expanded, setExpanded] = useState(false);
   const [anchor, setAnchor] = useState(() => toLocalDate());
+  const [syncBusy, setSyncBusy] = useState(false);
 
   const days = useMemo(
     () => (expanded ? monthGrid(anchor) : weekDates(startOfWeek(anchor))),
@@ -58,7 +69,8 @@ export default function ProfileScreen() {
     [selected, version],
     [] as ThoughtEntry[],
   );
-  const groups = useThoughtGroups(items);  const stats = useAsyncQuery(async () => {
+  const groups = useThoughtGroups(items);
+  const stats = useAsyncQuery(async () => {
     const [{ total, overrode }, inbox] = await Promise.all([overrideRate(), inboxCount()]);
     return {
       decisions: total,
@@ -70,10 +82,53 @@ export default function ProfileScreen() {
   const shift = (dir: -1 | 1) =>
     setAnchor(expanded ? addMonths(anchor, dir) : addDays(anchor, dir * 7));
 
+  const exportTranscripts = async () => {
+    const json = await exportCapturesJson();
+    if (json === '[]') {
+      Alert.alert('未有逐字稿', '錄幾段先再匯出。');
+      return;
+    }
+    await Share.share({ message: json });
+  };
+
+  const runSync = async () => {
+    if (syncBusy) return;
+    setSyncBusy(true);
+    const r = await syncNow();
+    invalidate();
+    setSyncBusy(false);
+    Alert.alert('雲端同步', r.message);
+  };
+
   return (
-    <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 120 }}>
+    <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 40 }}>
       <View style={[styles.header, { paddingTop: insets.top + S.sm }]}>
         <Text style={styles.headerTitle}>我</Text>
+        <View style={styles.headerActions}>
+          <Pressable
+            onPress={exportTranscripts}
+            hitSlop={10}
+            style={styles.headerIconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="匯出逐字稿">
+            <Icon name="file-text" size={20} color={C.textDim} />
+          </Pressable>
+          {syncConfigured ? (
+            <Pressable
+              onPress={runSync}
+              disabled={syncBusy}
+              hitSlop={10}
+              style={styles.headerIconBtn}
+              accessibilityRole="button"
+              accessibilityLabel="同步到雲端">
+              {syncBusy ? (
+                <ActivityIndicator size="small" color={C.textDim} />
+              ) : (
+                <Icon name="cloud" size={20} color={C.textDim} />
+              )}
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       <View style={styles.nav}>
@@ -129,22 +184,6 @@ export default function ProfileScreen() {
         />
       </View>
 
-      <SyncRow />
-
-      <Pressable
-        style={styles.syncRow}
-        onPress={async () => {
-          const json = await exportCapturesJson();
-          if (json === '[]') {
-            Alert.alert('未有逐字稿', '錄幾段先再匯出。');
-            return;
-          }
-          await Share.share({ message: json });
-        }}>
-        <Text style={styles.syncText}>匯出逐字稿</Text>
-        <Text style={styles.syncStatus}>填返正確版本，跑 scripts/cer.mjs 量準確度</Text>
-      </Pressable>
-
       {groups.length === 0 ? (
         <Text style={styles.empty}>呢日冇記錄</Text>
       ) : (
@@ -152,36 +191,11 @@ export default function ProfileScreen() {
           <ThoughtCard
             key={g.idea_id}
             group={g}
-            onPress={() => router.push(`/idea/${g.idea_id}`)}
+            onPressKnowledge={() => router.push(`/idea/${g.idea_id}`)}
           />
         ))
       )}
     </ScrollView>
-  );
-}
-
-/** 雲端同步（PRD W6）。未設定就唔顯示 —— app 本身完全唔靠佢。 */
-function SyncRow() {
-  const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  if (!syncConfigured) return null;
-
-  return (
-    <Pressable
-      style={styles.syncRow}
-      disabled={busy}
-      onPress={async () => {
-        setBusy(true);
-        setStatus('同步緊…');
-        const r = await syncNow();
-        setStatus(r.message);
-        invalidate();
-        setBusy(false);
-      }}>
-      <Text style={styles.syncText}>{busy ? '同步緊…' : '同步到雲端'}</Text>
-      {status && !busy ? <Text style={styles.syncStatus}>{status}</Text> : null}
-    </Pressable>
   );
 }
 
@@ -196,8 +210,25 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
-  header: { paddingHorizontal: S.lg, paddingBottom: S.sm },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: S.lg,
+    paddingBottom: S.sm,
+  },
   headerTitle: { fontSize: 28, fontWeight: '700', color: C.text },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  headerIconBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   nav: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -237,15 +268,4 @@ const styles = StyleSheet.create({
   statValue: { fontSize: 20, fontWeight: '700', color: C.text },
   statLabel: { fontSize: 11, color: C.textFaint },
   empty: { textAlign: 'center', color: C.textFaint, marginTop: S.xl, fontSize: 14 },
-  syncRow: {
-    marginHorizontal: S.lg,
-    marginBottom: S.lg,
-    backgroundColor: C.card,
-    borderRadius: R.card,
-    paddingVertical: S.md,
-    alignItems: 'center',
-    gap: 2,
-  },
-  syncText: { fontSize: 14, fontWeight: '600', color: C.text },
-  syncStatus: { fontSize: 11, color: C.textFaint },
 });
