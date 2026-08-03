@@ -1,0 +1,121 @@
+import type { IdeaWithUpdates } from '@/db/repo';
+import { CONFIDENCE_FLOOR, type AIProvider, type Fragment, type MergeSuggestion } from './types';
+
+/**
+ * Claude API provider（PRD §6[C][D][E]）。
+ *
+ * **API key 唔會入 app。** 呢度只係 fetch 一個 Edge Function endpoint，
+ * key 存喺 Supabase secrets。Edge Function 實作見 supabase/functions/ai/index.ts。
+ *
+ * 設定：EXPO_PUBLIC_AI_ENDPOINT=https://<project>.supabase.co/functions/v1/ai
+ */
+
+const ENDPOINT = process.env.EXPO_PUBLIC_AI_ENDPOINT ?? '';
+const ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+
+export const claudeConfigured = ENDPOINT.length > 0;
+
+/** 檢索候選卡（PRD §6[D]）：近期活躍 + 關鍵詞命中，上限 10 張，控制 LLM context。 */
+function pickCandidates(fragment: Fragment, ideas: IdeaWithUpdates[], limit = 10) {
+  const text = `${fragment.title}\n${fragment.body}`.toLowerCase();
+  const terms = new Set(
+    [...(text.match(/[a-z0-9]{3,}/g) ?? []), ...(text.match(/[一-鿿]{2}/g) ?? [])],
+  );
+
+  const scored = ideas.map((idea) => {
+    const corpus = [idea.title, idea.body, ...idea.updates.map((u) => u.title)]
+      .join('\n')
+      .toLowerCase();
+    let hits = 0;
+    for (const t of terms) if (corpus.includes(t)) hits += 1;
+
+    const daysOld = (Date.now() - new Date(idea.last_activity_at).getTime()) / 86400000;
+    const recency = daysOld <= 7 ? 2 : daysOld <= 30 ? 1 : 0;
+    return { idea, score: hits + recency };
+  });
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((s) => s.idea);
+}
+
+async function callAI<T>(action: string, payload: unknown): Promise<T> {
+  const res = await fetch(ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(ANON_KEY ? { Authorization: `Bearer ${ANON_KEY}`, apikey: ANON_KEY } : {}),
+    },
+    body: JSON.stringify({ action, payload }),
+  });
+  if (!res.ok) {
+    throw new Error(`AI ${action} 失敗 (${res.status}): ${await res.text()}`);
+  }
+  return (await res.json()) as T;
+}
+
+export const claudeProvider: AIProvider = {
+  name: 'claude',
+
+  async splitTranscript(transcript) {
+    const { fragments } = await callAI<{ fragments: { title: string; body: string }[] }>(
+      'split',
+      { transcript },
+    );
+    return fragments;
+  },
+
+  async titleFor(body) {
+    const { title } = await callAI<{ title: string }>('title', { body });
+    return title;
+  },
+
+  async suggestMerges(fragments, ideas) {
+    const results: MergeSuggestion[] = [];
+
+    // 逐個 fragment 判斷；每個只帶自己嘅候選卡入 context
+    for (const fragment of fragments) {
+      const candidates = pickCandidates(fragment, ideas);
+
+      const out = await callAI<{
+        action: 'merge_into_idea' | 'create_idea';
+        target_idea_id: string | null;
+        confidence: number;
+        rationale: string;
+        merged_body: string | null;
+        changelog_title: string;
+      }>('merge', {
+        fragment: { title: fragment.title, body: fragment.body },
+        candidates: candidates.map((c) => ({
+          id: c.id,
+          title: c.title,
+          body: c.body,
+          recent_changes: c.updates.slice(0, 3).map((u) => u.title),
+        })),
+      });
+
+      const target = out.target_idea_id
+        ? (candidates.find((c) => c.id === out.target_idea_id) ?? null)
+        : null;
+
+      // 低信心強制降級為開新卡（PRD §6[E]）—— 客戶端再把關一次，唔淨係信 LLM
+      const lowConfidence = out.confidence < CONFIDENCE_FLOOR;
+      const action = out.action === 'merge_into_idea' && target && !lowConfidence
+        ? 'merge_into_idea'
+        : 'create_idea';
+
+      results.push({
+        fragment,
+        action,
+        target: action === 'merge_into_idea' ? target : null,
+        confidence: out.confidence,
+        rationale: lowConfidence ? '唔太肯定，所以開新卡' : out.rationale,
+        merged_body: action === 'merge_into_idea' ? out.merged_body : null,
+        changelog_title: out.changelog_title || fragment.title,
+      });
+    }
+
+    return results;
+  },
+};

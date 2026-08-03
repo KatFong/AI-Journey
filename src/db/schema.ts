@@ -1,0 +1,116 @@
+import * as SQLite from 'expo-sqlite';
+
+/**
+ * 本地 SQLite 係 source of truth（offline-first）。
+ * 對應 PRD §7 資料模型。Supabase 同步喺 W6 加，屆時每張表加 synced_at。
+ */
+export const db = SQLite.openDatabaseSync('rwa.db');
+
+export function migrate() {
+  db.execSync(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS ideas (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      color_tag TEXT NOT NULL DEFAULT 'default',
+      audio_path TEXT,
+      audio_ms INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_activity_at TEXT NOT NULL,
+      -- 支援首頁 feed 嘅「溫故知新」：睇過嘅卡短期唔會再浮返出嚟（PRD §5.1）
+      last_seen_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS updates (
+      id TEXT PRIMARY KEY NOT NULL,
+      idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      source_fragment_id TEXT,
+      state TEXT NOT NULL DEFAULT 'unread',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_updates_idea ON updates(idea_id);
+
+    CREATE TABLE IF NOT EXISTS captures (
+      id TEXT PRIMARY KEY NOT NULL,
+      mode TEXT NOT NULL,
+      audio_path TEXT,
+      duration_ms INTEGER,
+      transcript_raw TEXT,
+      transcript_cleaned TEXT,
+      asr_provider TEXT,
+      state TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT NOT NULL
+    );
+
+    -- 紀錄區（PRD §5.4）：state='inbox' 嘅 fragment 就係未 Push 嘅想法，跨 session 保留
+    CREATE TABLE IF NOT EXISTS fragments (
+      id TEXT PRIMARY KEY NOT NULL,
+      capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL,
+      order_index INTEGER NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      edited_by_user INTEGER NOT NULL DEFAULT 0,
+      audio_path TEXT,
+      audio_ms INTEGER,
+      state TEXT NOT NULL DEFAULT 'inbox',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_fragments_state ON fragments(state, order_index);
+
+    -- 抽卡 review 嘅每個決定都寫低：user_overrode 率 = AI 準唔準嘅直接量度（PRD §7）
+    CREATE TABLE IF NOT EXISTS merge_decisions (
+      id TEXT PRIMARY KEY NOT NULL,
+      fragment_id TEXT NOT NULL,
+      suggested_action TEXT NOT NULL,
+      suggested_target_id TEXT,
+      confidence REAL NOT NULL,
+      final_action TEXT NOT NULL,
+      final_target_id TEXT,
+      user_overrode INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    -- 首頁「按日」視圖靠呢張表（PRD §5.1 / §7）
+    CREATE TABLE IF NOT EXISTS idea_day_activity (
+      idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+      local_date TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      PRIMARY KEY (idea_id, local_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_date ON idea_day_activity(local_date);
+
+    CREATE TABLE IF NOT EXISTS kv (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS idea_revisions (
+      id TEXT PRIMARY KEY NOT NULL,
+      idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+}
+
+export function nowISO() {
+  return new Date().toISOString();
+}
+
+let counter = 0;
+/** 唔用 uuid 套件 — 本地單機夠用，之後接雲端再換 uuid v7。 */
+export function newId(prefix = 'i'): string {
+  counter += 1;
+  return `${prefix}_${Date.now().toString(36)}${counter.toString(36)}${Math.floor(
+    Math.random() * 1e6,
+  ).toString(36)}`;
+}
