@@ -1,11 +1,12 @@
 import { useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { IdeaCard } from '@/components/IdeaCard';
 import { inboxCount, listFeed, markSeen, type FeedItem } from '@/db/repo';
 import { getSessionSeed, invalidate, reshuffleFeed, useDbVersion } from '@/state/store';
+import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { C, R, S, cardShadow } from '@/theme/tokens';
 
 export default function FeedScreen() {
@@ -14,8 +15,12 @@ export default function FeedScreen() {
   const version = useDbVersion();
   const [refreshing, setRefreshing] = useState(false);
 
-  const items = useMemo<FeedItem[]>(() => listFeed(getSessionSeed()), [version]);
-  const pending = useMemo(() => inboxCount(), [version]);
+  const items = useAsyncQuery(
+    () => listFeed(getSessionSeed()),
+    [version],
+    [] as FeedItem[],
+  );
+  const pending = useAsyncQuery(() => inboxCount(), [version], 0);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -26,7 +31,9 @@ export default function FeedScreen() {
   /** 卡片喺 feed 見過就記低，短期唔會再浮返出嚟（PRD §5.1） */
   const onViewable = useCallback(
     ({ viewableItems }: { viewableItems: { key: string }[] }) => {
-      viewableItems.forEach((v) => markSeen(v.key));
+      viewableItems.forEach((v) => {
+        void markSeen(v.key);
+      });
     },
     [],
   );

@@ -1,14 +1,88 @@
 import * as SQLite from 'expo-sqlite';
+import { Platform } from 'react-native';
 
 /**
  * 本地 SQLite 係 source of truth（offline-first）。
  * 對應 PRD §7 資料模型。Supabase 同步喺 W6 加，屆時每張表加 synced_at。
+ *
+ * Web 上必須用 openDatabaseAsync —— openDatabaseSync 靠 busy-loop，
+ * WASM/worker 初始化會 Sync operation timeout。
+ * 連線放喺 globalThis，避免 Fast Refresh 重置模組狀態後重複開 OPFS handle。
  */
-export const db = SQLite.openDatabaseSync('rwa.db');
 
-export function migrate() {
-  db.execSync(`
-    PRAGMA journal_mode = WAL;
+const GLOBAL_KEY = '__rwa_sqlite_state__';
+
+type DbState = {
+  db: SQLite.SQLiteDatabase | null;
+  init: Promise<SQLite.SQLiteDatabase> | null;
+};
+
+const g = globalThis as typeof globalThis & { [GLOBAL_KEY]?: DbState };
+function state(): DbState {
+  if (!g[GLOBAL_KEY]) g[GLOBAL_KEY] = { db: null, init: null };
+  return g[GLOBAL_KEY]!;
+}
+
+export const db = new Proxy({} as SQLite.SQLiteDatabase, {
+  get(_target, prop) {
+    const current = state().db;
+    if (!current) {
+      throw new Error('Database not ready. Wait for initDb() before querying.');
+    }
+    const value = Reflect.get(current, prop, current);
+    return typeof value === 'function' ? value.bind(current) : value;
+  },
+});
+
+async function openFresh(): Promise<SQLite.SQLiteDatabase> {
+  return SQLite.openDatabaseAsync('rwa.db');
+}
+
+async function openWithRecovery(): Promise<SQLite.SQLiteDatabase> {
+  try {
+    return await openFresh();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // 先前 sync open / HMR 可能留低僵屍 OPFS Access Handle
+    if (!msg.includes('NoModificationAllowedError') && !msg.includes('Access Handle')) {
+      throw e;
+    }
+    try {
+      await SQLite.deleteDatabaseAsync('rwa.db');
+    } catch {
+      // ignore — 檔案可能本來就開唔到
+    }
+    return openFresh();
+  }
+}
+
+export async function initDb(): Promise<SQLite.SQLiteDatabase> {
+  const s = state();
+  if (s.db) return s.db;
+  if (s.init) return s.init;
+
+  s.init = (async () => {
+    const database = await openWithRecovery();
+    s.db = database;
+    await migrate();
+    return database;
+  })();
+
+  try {
+    return await s.init;
+  } catch (e) {
+    s.init = null;
+    s.db = null;
+    throw e;
+  }
+}
+
+export async function migrate() {
+  // WAL 喺 web/OPFS 唔穩；native 先用 WAL
+  const journal = Platform.OS === 'web' ? 'DELETE' : 'WAL';
+
+  await db.execAsync(`
+    PRAGMA journal_mode = ${journal};
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS ideas (

@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   runOnJS,
@@ -26,7 +26,8 @@ import {
   setFlag,
   type IdeaWithUpdates,
 } from '@/db/repo';
-import { invalidate } from '@/state/store';
+import { invalidate, useDbVersion } from '@/state/store';
+import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { C, D, R, S, cardShadow } from '@/theme/tokens';
 
 /** 用戶對某一張卡嘅最終決定（只存記憶體，去到結算先一次過 commit — PRD §5.5） */
@@ -40,6 +41,7 @@ export default function ReviewScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
+  const version = useDbVersion();
 
   const [suggestions, setSuggestions] = useState<MergeSuggestion[] | null>(null);
   const [index, setIndex] = useState(0);
@@ -47,22 +49,27 @@ export default function ReviewScreen() {
   const [cancelled, setCancelled] = useState(0);
   const [picking, setPicking] = useState(false);
   const [done, setDone] = useState(false);
-  const [firstRun] = useState(() => !getFlag('seen_review_hint'));
+  const firstRun = useAsyncQuery(() => getFlag('seen_review_hint'), [], false);
   const remainingRef = useRef(0);
 
   // 第一次 Push 先解釋一次呢個流程係乜（PRD §5.5）
   useEffect(() => {
-    if (firstRun) setFlag('seen_review_hint', true);
+    if (firstRun) {
+      void (async () => {
+        await setFlag('seen_review_hint', true);
+      })();
+    }
   }, [firstRun]);
 
-  const ideas = useMemo(() => listAllIdeas(), []);
+  const ideas = useAsyncQuery(() => listAllIdeas(), [version], [] as IdeaWithUpdates[]);
+  const stillPending = useAsyncQuery(() => inboxCount(), [version], 0);
 
   useEffect(() => {
-    const inbox = listInbox();
-    remainingRef.current = Math.max(0, inbox.length - PUSH_BATCH_LIMIT);
-    const batch = inbox.slice(0, PUSH_BATCH_LIMIT);
-    ai
-      .suggestMerges(
+    void (async () => {
+      const inbox = await listInbox();
+      remainingRef.current = Math.max(0, inbox.length - PUSH_BATCH_LIMIT);
+      const batch = inbox.slice(0, PUSH_BATCH_LIMIT);
+      const nextSuggestions = await ai.suggestMerges(
         batch.map((f) => ({
           id: f.id,
           title: f.title,
@@ -71,8 +78,9 @@ export default function ReviewScreen() {
           audio_ms: f.audio_ms,
         })),
         ideas,
-      )
-      .then(setSuggestions);
+      );
+      setSuggestions(nextSuggestions);
+    })();
   }, [ideas]);
 
   const total = suggestions?.length ?? 0;
@@ -144,11 +152,11 @@ export default function ReviewScreen() {
 
   /* ------------------------------ 結算 ------------------------------ */
 
-  const commit = useCallback(() => {
+  const commit = useCallback(async () => {
     for (const d of decisions) {
       const s = d.suggestion;
       if (d.action === 'merge_into_idea' && d.target) {
-        mergeIntoIdea({
+        await mergeIntoIdea({
           idea_id: d.target.id,
           merged_body:
             s.target?.id === d.target.id && s.merged_body
@@ -159,7 +167,7 @@ export default function ReviewScreen() {
           source_fragment_id: s.fragment.id,
         });
       } else {
-        const id = createIdea({
+        const id = await createIdea({
           title: s.fragment.title || s.changelog_title,
           body: s.fragment.body,
           audio_path: s.fragment.audio_path ?? null,
@@ -168,7 +176,7 @@ export default function ReviewScreen() {
         void addUpdate;
         void id;
       }
-      recordDecision({
+      await recordDecision({
         fragment_id: s.fragment.id,
         suggested_action: s.action,
         suggested_target_id: s.target?.id ?? null,
@@ -176,14 +184,14 @@ export default function ReviewScreen() {
         final_action: d.action,
         final_target_id: d.target?.id ?? null,
       });
-      markFragmentPushed(s.fragment.id);
+      await markFragmentPushed(s.fragment.id);
     }
     invalidate();
     setDone(true);
   }, [decisions]);
 
   useEffect(() => {
-    if (suggestions && index >= total && !done) commit();
+    if (suggestions && index >= total && !done) void commit();
   }, [suggestions, index, total, done, commit]);
 
   /* ------------------------------ 畫面 ------------------------------ */
@@ -197,7 +205,6 @@ export default function ReviewScreen() {
   }
 
   if (done) {
-    const stillPending = inboxCount();
     return (
       <View style={[styles.root, styles.center, { paddingTop: insets.top }]}>
         <Text style={styles.doneTitle}>

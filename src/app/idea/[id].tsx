@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -24,6 +24,7 @@ import {
 } from '@/db/repo';
 import { relativeTime } from '@/lib/date';
 import { invalidate, useDbVersion } from '@/state/store';
+import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { C, R, S, cardShadow } from '@/theme/tokens';
 
 export default function IdeaDetail() {
@@ -32,13 +33,13 @@ export default function IdeaDetail() {
   const insets = useSafeAreaInsets();
   const version = useDbVersion();
 
-  const idea = useMemo(() => (id ? getIdea(id) : null), [id, version]);
+  const idea = useAsyncQuery(() => (id ? getIdea(id) : Promise.resolve(null)), [id, version], null);
   const [openUpdate, setOpenUpdate] = useState<Update | null>(null);
 
   const save = useCallback(
-    (patch: { title?: string; body?: string }) => {
+    async (patch: { title?: string; body?: string }) => {
       if (!id) return;
-      updateIdea(id, patch);
+      await updateIdea(id, patch);
       invalidate();
     },
     [id],
@@ -66,8 +67,8 @@ export default function IdeaDetail() {
               {
                 text: '封存',
                 style: 'destructive',
-                onPress: () => {
-                  archiveIdea(idea.id);
+                onPress: async () => {
+                  await archiveIdea(idea.id);
                   invalidate();
                   router.back();
                 },
@@ -106,8 +107,8 @@ export default function IdeaDetail() {
             <Pressable
               key={u.id}
               style={styles.logCard}
-              onPress={() => {
-                markUpdateRead(u.id);
+              onPress={async () => {
+                await markUpdateRead(u.id);
                 invalidate();
                 setOpenUpdate(u);
               }}>
@@ -152,8 +153,8 @@ function UpdateSheet({
       <View style={[styles.sheet, { paddingBottom: insets.bottom + S.lg }]}>
         <TextInput
           defaultValue={update.title}
-          onEndEditing={(e) => {
-            editUpdate(update.id, { title: e.nativeEvent.text });
+          onEndEditing={async (e) => {
+            await editUpdate(update.id, { title: e.nativeEvent.text });
             onChanged();
           }}
           style={styles.sheetTitle}
@@ -161,8 +162,8 @@ function UpdateSheet({
         />
         <TextInput
           defaultValue={update.body}
-          onEndEditing={(e) => {
-            editUpdate(update.id, { body: e.nativeEvent.text });
+          onEndEditing={async (e) => {
+            await editUpdate(update.id, { body: e.nativeEvent.text });
             onChanged();
           }}
           style={styles.sheetBody}
@@ -173,8 +174,8 @@ function UpdateSheet({
         <View style={styles.sheetActions}>
           <Pressable
             style={styles.sheetBtn}
-            onPress={() => {
-              const newId = promoteUpdate(update.id);
+            onPress={async () => {
+              const newId = await promoteUpdate(update.id);
               onChanged();
               onClose();
               if (newId) router.replace(`/idea/${newId}`);
@@ -183,8 +184,8 @@ function UpdateSheet({
           </Pressable>
           <Pressable
             style={styles.sheetBtn}
-            onPress={() => {
-              deleteUpdate(update.id);
+            onPress={async () => {
+              await deleteUpdate(update.id);
               onChanged();
               onClose();
             }}>

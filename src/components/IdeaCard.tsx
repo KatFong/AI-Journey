@@ -14,8 +14,6 @@ type Props = {
 };
 
 export function IdeaCard({ idea, resurfaced, onPress }: Props) {
-  const log = idea.updates;
-
   const onLongPress = () => {
     Alert.alert(idea.title, undefined, [
       { text: '取消', style: 'cancel' },
@@ -23,8 +21,7 @@ export function IdeaCard({ idea, resurfaced, onPress }: Props) {
         text: '封存',
         style: 'destructive',
         onPress: () => {
-          archiveIdea(idea.id);
-          invalidate();
+          void archiveIdea(idea.id).then(() => invalidate());
         },
       },
     ]);
@@ -67,23 +64,6 @@ export function IdeaCard({ idea, resurfaced, onPress }: Props) {
           {idea.body}
         </Text>
       ) : null}
-
-      {log.length > 0 ? (
-        <View style={styles.changelog}>
-          <Text style={styles.changelogHead}>◷ {log.length} 次改動</Text>
-          {log.slice(0, 2).map((u) => (
-            <View key={u.id} style={styles.logRow}>
-              {u.state === 'unread' ? <View style={styles.unreadDot} /> : null}
-              <Text style={styles.logTitle} numberOfLines={1}>
-                {u.title}
-              </Text>
-            </View>
-          ))}
-          {log.length > 2 ? (
-            <Text style={styles.more}>再多 {log.length - 2} 條…</Text>
-          ) : null}
-        </View>
-      ) : null}
     </Pressable>
   );
 }
@@ -121,16 +101,4 @@ const styles = StyleSheet.create({
   time: { fontSize: 12, color: C.textFaint },
   title: { fontSize: 17, fontWeight: '600', color: C.text, marginBottom: S.xs },
   body: { fontSize: 14, lineHeight: 21, color: C.textDim },
-  changelog: {
-    marginTop: S.md,
-    backgroundColor: C.subcard,
-    borderRadius: R.sub,
-    padding: S.md,
-    gap: 5,
-  },
-  changelogHead: { fontSize: 11, color: C.textFaint, marginBottom: 2 },
-  logRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  unreadDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.purple },
-  logTitle: { flex: 1, fontSize: 13, color: C.text },
-  more: { fontSize: 12, color: C.textFaint, marginTop: 2 },
 });

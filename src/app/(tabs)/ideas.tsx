@@ -1,11 +1,12 @@
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { IdeaCard } from '@/components/IdeaCard';
-import { listAllIdeas } from '@/db/repo';
+import { listAllIdeas, type IdeaWithUpdates } from '@/db/repo';
 import { useDbVersion } from '@/state/store';
+import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { C, R, S } from '@/theme/tokens';
 
 export default function IdeasScreen() {
@@ -14,7 +15,11 @@ export default function IdeasScreen() {
   const version = useDbVersion();
   const [q, setQ] = useState('');
 
-  const items = useMemo(() => listAllIdeas(q), [q, version]);
+  const items = useAsyncQuery(
+    () => listAllIdeas(q),
+    [q, version],
+    [] as IdeaWithUpdates[],
+  );
 
   return (
     <View style={styles.root}>

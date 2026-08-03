@@ -38,6 +38,7 @@ import {
 } from '@/db/repo';
 import { capturePrompt, formatDuration } from '@/lib/date';
 import { invalidate, useDbVersion } from '@/state/store';
+import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { C, R, S, cardShadow } from '@/theme/tokens';
 
 /**
@@ -49,7 +50,7 @@ export default function CaptureScreen() {
   const insets = useSafeAreaInsets();
   const version = useDbVersion();
 
-  const rows = useMemo<FragmentRow[]>(() => listInbox(), [version]);
+  const rows = useAsyncQuery(() => listInbox(), [version], [] as FragmentRow[]);
   const prompt = useMemo(() => capturePrompt(), []);
 
   const [cap, setCap] = useState<AsrCapability | null>(null);
@@ -60,10 +61,15 @@ export default function CaptureScreen() {
 
   const finalRef = useRef('');
   const audioRef = useRef<string | null>(null);
-  const captureIdRef = useRef<string | null>(null);
+  const captureIdRef = useRef<string | Promise<string> | null>(null);
   const startedAtRef = useRef(0);
   const keepRef = useRef(true);
+  const capRef = useRef<AsrCapability | null>(null);
   const inputRefs = useRef<Record<string, TextInput | null>>({});
+
+  useEffect(() => {
+    capRef.current = cap;
+  }, [cap]);
 
   useEffect(() => {
     detectCapability().then(setCap);
@@ -80,7 +86,7 @@ export default function CaptureScreen() {
 
   /** 開一行新嘅想法並 focus —— 打字同鍵盤 dictation 都係行呢條路 */
   const addRow = useCallback(async () => {
-    const id = addToInbox({ title: '', body: '', edited_by_user: true });
+    const id = await addToInbox({ title: '', body: '', edited_by_user: true });
     invalidate();
     requestAnimationFrame(() => inputRefs.current[id]?.focus());
   }, []);
@@ -100,7 +106,8 @@ export default function CaptureScreen() {
   });
 
   useSpeechRecognitionEvent('audioend', (e) => {
-    audioRef.current = e.uri ?? null;
+    // web worker/SQLite 只接受 string；唔好把 Promise / Blob 塞入 DB
+    audioRef.current = typeof e.uri === 'string' ? e.uri : null;
   });
 
   useSpeechRecognitionEvent('error', (e) => {
@@ -137,35 +144,37 @@ export default function CaptureScreen() {
     keepRef.current = true;
     setPartial('');
     setElapsed(0);
-    captureIdRef.current = createCapture('voice');
+    const captureId = await createCapture('voice');
+    captureIdRef.current = captureId;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     await startSession(capability);
   }, [cap, addRow]);
 
   /** 錄完之後：存逐字稿 → 交畀 AI 拆成獨立想法 → 落紀錄區 */
   const finalize = useCallback(async () => {
-    const captureId = captureIdRef.current;
+    const rawId = captureIdRef.current;
+    captureIdRef.current = null;
+    const captureId = rawId ? await Promise.resolve(rawId) : null;
+    if (typeof captureId !== 'string' || !captureId) return;
+
     const transcript = finalRef.current.trim();
     const durationMs = Date.now() - startedAtRef.current;
     const uri = audioRef.current;
-    captureIdRef.current = null;
     setPartial('');
 
-    if (!keepRef.current || !captureId) return;
+    if (!keepRef.current) return;
 
-    if (captureId) {
-      saveCaptureTranscript(captureId, {
-        transcript_raw: transcript,
-        duration_ms: durationMs,
-        audio_path: uri,
-        asr_provider: cap?.locale ?? 'unknown',
-      });
-    }
+    await saveCaptureTranscript(captureId, {
+      transcript_raw: transcript,
+      duration_ms: durationMs,
+      audio_path: uri,
+      asr_provider: capRef.current?.locale ?? 'unknown',
+    });
 
     if (!transcript) {
       // 錄咗但一個字都認唔到 —— 唔好靜靜地掉咗，收返個錄音等用戶自己聽
       if (uri) {
-        addToInbox({
+        await addToInbox({
           title: `錄音 ${formatDuration(durationMs)}`,
           body: '（認唔到字）',
           capture_id: captureId,
@@ -178,7 +187,7 @@ export default function CaptureScreen() {
     }
 
     // 1. 即刻上屏：原文先入紀錄區，用戶零等待就見到自己講咗乜
-    const placeholderId = addToInbox({
+    const placeholderId = await addToInbox({
       title: transcript.slice(0, 16),
       body: transcript,
       capture_id: captureId,
@@ -193,7 +202,7 @@ export default function CaptureScreen() {
     try {
       const parts = await ai.splitTranscript(transcript);
       if (parts.length > 0) {
-        replaceFragmentWithParts(placeholderId, parts);
+        await replaceFragmentWithParts(placeholderId, parts);
         invalidate();
       }
     } catch (err) {
@@ -213,9 +222,9 @@ export default function CaptureScreen() {
   const onBlurRow = useCallback(async (row: FragmentRow, text: string) => {
     const body = text.trim();
     if (!body) {
-      deleteFragment(row.id);
+      await deleteFragment(row.id);
     } else if (!row.title || row.edited_by_user) {
-      editFragment(row.id, { title: await ai.titleFor(body), body });
+      await editFragment(row.id, { title: await ai.titleFor(body), body });
     }
     invalidate();
   }, []);
@@ -257,11 +266,13 @@ export default function CaptureScreen() {
                 inputRef={(r) => {
                   inputRefs.current[row.id] = r;
                 }}
-                onChangeText={(t) => editFragment(row.id, { body: t })}
+                onChangeText={async (t) => {
+                  await editFragment(row.id, { body: t });
+                }}
                 onBlurText={(t) => onBlurRow(row, t)}
                 onSubmit={addRow}
-                onDelete={() => {
-                  deleteFragment(row.id);
+                onDelete={async () => {
+                  await deleteFragment(row.id);
                   invalidate();
                 }}
               />
@@ -330,10 +341,10 @@ function Row({
   row: FragmentRow;
   dimmed: boolean;
   inputRef: (r: TextInput | null) => void;
-  onChangeText: (t: string) => void;
-  onBlurText: (t: string) => void;
-  onSubmit: () => void;
-  onDelete: () => void;
+  onChangeText: (t: string) => Promise<void>;
+  onBlurText: (t: string) => Promise<void>;
+  onSubmit: () => Promise<void>;
+  onDelete: () => Promise<void>;
 }) {
   const [text, setText] = useState(row.body);
 
@@ -345,11 +356,11 @@ function Row({
       <TextInput
         ref={inputRef}
         value={text}
-        onChangeText={(t) => {
+        onChangeText={async (t) => {
           setText(t);
-          onChangeText(t);
+          await onChangeText(t);
         }}
-        onBlur={() => onBlurText(text)}
+        onBlur={async () => await onBlurText(text)}
         onSubmitEditing={onSubmit}
         // 一行一個想法：Enter = 開下一行，而唔係換行（PRD §5.4 狀態 C）
         multiline

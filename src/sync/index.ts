@@ -39,15 +39,15 @@ const TABLES = [
   'merge_decisions',
 ] as const;
 
-function lastSync(): string {
+async function lastSync(): Promise<string> {
   return (
-    db.getFirstSync<{ value: string }>(`SELECT value FROM kv WHERE key = 'last_sync_at'`)?.value ??
-    '1970-01-01T00:00:00.000Z'
+    (await db.getFirstAsync<{ value: string }>(`SELECT value FROM kv WHERE key = 'last_sync_at'`))
+      ?.value ?? '1970-01-01T00:00:00.000Z'
   );
 }
 
-function setLastSync(at: string) {
-  db.runSync(
+async function setLastSync(at: string) {
+  await db.runAsync(
     `INSERT INTO kv (key, value) VALUES ('last_sync_at', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     [at],
@@ -58,11 +58,11 @@ function setLastSync(at: string) {
 async function pushTable(table: string, since: string) {
   const timeCol = table === 'idea_day_activity' ? null : 'updated_at';
   const rows = timeCol
-    ? db.getAllSync<Record<string, unknown>>(
+    ? await db.getAllAsync<Record<string, unknown>>(
         `SELECT * FROM ${table} WHERE COALESCE(${timeCol}, created_at) > ?`,
         [since],
       )
-    : db.getAllSync<Record<string, unknown>>(`SELECT * FROM ${table}`);
+    : await db.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${table}`);
 
   if (rows.length === 0) return;
   const { error } = await supabase!.from(table).upsert(rows, { defaultToNull: false });
@@ -75,11 +75,11 @@ async function pullTable(table: string, since: string) {
   if (error) throw new Error(`pull ${table}: ${error.message}`);
   if (!data?.length) return;
 
-  db.withTransactionSync(() => {
+  await db.withTransactionAsync(async () => {
     for (const row of data) {
       const cols = Object.keys(row).filter((c) => c !== 'user_id' && c !== 'synced_at');
       const placeholders = cols.map(() => '?').join(', ');
-      db.runSync(
+      await db.runAsync(
         `INSERT OR REPLACE INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`,
         cols.map((c) => row[c] as never),
       );
@@ -95,14 +95,14 @@ export async function syncNow(): Promise<SyncResult> {
   const { data: session } = await supabase.auth.getSession();
   if (!session.session) return { ok: false, message: '未登入' };
 
-  const since = lastSync();
+  const since = await lastSync();
   const startedAt = new Date().toISOString();
 
   try {
     // 先 push 後 pull：本地改動優先，避免啱啱寫低嘅嘢畀雲端舊版蓋走
     for (const t of TABLES) await pushTable(t, since);
     for (const t of TABLES) await pullTable(t, since);
-    setLastSync(startedAt);
+    await setLastSync(startedAt);
     return { ok: true, message: '同步完成' };
   } catch (err) {
     // 同步失敗唔會影響本地資料 —— 下次再試就得

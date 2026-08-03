@@ -30,10 +30,10 @@ export type IdeaWithUpdates = Idea & { updates: Update[] };
 
 /* ---------------------------------- 讀 ---------------------------------- */
 
-function attachUpdates(ideas: Idea[]): IdeaWithUpdates[] {
+async function attachUpdates(ideas: Idea[]): Promise<IdeaWithUpdates[]> {
   if (ideas.length === 0) return [];
   const ids = ideas.map((i) => `'${i.id}'`).join(',');
-  const rows = db.getAllSync<Update>(
+  const rows = await db.getAllAsync<Update>(
     `SELECT * FROM updates WHERE idea_id IN (${ids}) AND state != 'folded'
      ORDER BY created_at DESC`,
   );
@@ -70,9 +70,9 @@ const DAY = 86400000;
  * Threads 式 feed（PRD §5.1）：新鮮 + 溫故知新 + 每次入嚟次序唔同。
  * score = freshness + resurface + jitter
  */
-export function listFeed(sessionSeed: number, now = Date.now()): FeedItem[] {
-  const ideas = db.getAllSync<Idea>(`SELECT * FROM ideas WHERE status = 'active'`);
-  const withUpdates = attachUpdates(ideas);
+export async function listFeed(sessionSeed: number, now = Date.now()): Promise<FeedItem[]> {
+  const ideas = await db.getAllAsync<Idea>(`SELECT * FROM ideas WHERE status = 'active'`);
+  const withUpdates = await attachUpdates(ideas);
 
   const scored = withUpdates.map((i) => {
     const daysSinceActivity = (now - new Date(i.last_activity_at).getTime()) / DAY;
@@ -96,27 +96,27 @@ export function listFeed(sessionSeed: number, now = Date.now()): FeedItem[] {
 }
 
 /** 卡片喺 feed 出現過 → 短期內唔好再浮返出嚟 */
-export function markSeen(ideaId: string) {
-  db.runSync(`UPDATE ideas SET last_seen_at = ? WHERE id = ?`, [nowISO(), ideaId]);
+export async function markSeen(ideaId: string) {
+  await db.runAsync(`UPDATE ideas SET last_seen_at = ? WHERE id = ?`, [nowISO(), ideaId]);
 }
 
 /** Profile：某一日有活動嘅卡（日記式視圖） */
-export function listIdeasForDate(date: LocalDate): IdeaWithUpdates[] {
-  const ideas = db.getAllSync<Idea>(
+export async function listIdeasForDate(date: LocalDate): Promise<IdeaWithUpdates[]> {
+  const ideas = await db.getAllAsync<Idea>(
     `SELECT i.* FROM ideas i
      JOIN idea_day_activity a ON a.idea_id = i.id
      WHERE a.local_date = ? AND i.status = 'active'
      ORDER BY i.last_activity_at DESC`,
     [date],
   );
-  return attachUpdates(ideas);
+  return await attachUpdates(ideas);
 }
 
 /** 想法 tab：全部卡，可搜尋 */
-export function listAllIdeas(query = ''): IdeaWithUpdates[] {
+export async function listAllIdeas(query = ''): Promise<IdeaWithUpdates[]> {
   const q = query.trim();
   const ideas = q
-    ? db.getAllSync<Idea>(
+    ? await db.getAllAsync<Idea>(
         `SELECT DISTINCT i.* FROM ideas i
          LEFT JOIN updates u ON u.idea_id = i.id
          WHERE i.status = 'active'
@@ -124,16 +124,16 @@ export function listAllIdeas(query = ''): IdeaWithUpdates[] {
          ORDER BY i.last_activity_at DESC`,
         [`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`],
       )
-    : db.getAllSync<Idea>(
+    : await db.getAllAsync<Idea>(
         `SELECT * FROM ideas WHERE status = 'active' ORDER BY last_activity_at DESC`,
       );
-  return attachUpdates(ideas);
+  return await attachUpdates(ideas);
 }
 
-export function getIdea(id: string): IdeaWithUpdates | null {
-  const idea = db.getFirstSync<Idea>(`SELECT * FROM ideas WHERE id = ?`, [id]);
+export async function getIdea(id: string): Promise<IdeaWithUpdates | null> {
+  const idea = await db.getFirstAsync<Idea>(`SELECT * FROM ideas WHERE id = ?`, [id]);
   if (!idea) return null;
-  const updates = db.getAllSync<Update>(
+  const updates = await db.getAllAsync<Update>(
     `SELECT * FROM updates WHERE idea_id = ? ORDER BY created_at DESC`,
     [id],
   );
@@ -141,8 +141,8 @@ export function getIdea(id: string): IdeaWithUpdates | null {
 }
 
 /** 日曆 tab：邊幾日有記錄 */
-export function datesWithActivity(fromDate: LocalDate, toDate: LocalDate): Set<LocalDate> {
-  const rows = db.getAllSync<{ local_date: string }>(
+export async function datesWithActivity(fromDate: LocalDate, toDate: LocalDate): Promise<Set<LocalDate> > {
+  const rows = await db.getAllAsync<{ local_date: string }>(
     `SELECT DISTINCT local_date FROM idea_day_activity
      WHERE local_date BETWEEN ? AND ?`,
     [fromDate, toDate],
@@ -150,37 +150,37 @@ export function datesWithActivity(fromDate: LocalDate, toDate: LocalDate): Set<L
   return new Set(rows.map((r) => r.local_date));
 }
 
-export function unreadCount(): number {
+export async function unreadCount(): Promise<number> {
   return (
-    db.getFirstSync<{ n: number }>(`SELECT COUNT(*) AS n FROM updates WHERE state = 'unread'`)?.n ??
-    0
+    (await db.getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM updates WHERE state = 'unread'`))
+      ?.n ?? 0
   );
 }
 
 /* ---------------------------------- 寫 ---------------------------------- */
 
-function touch(ideaId: string, kind: 'created' | 'updated', at = nowISO()) {
-  db.runSync(`UPDATE ideas SET last_activity_at = ?, updated_at = ? WHERE id = ?`, [
+async function touch(ideaId: string, kind: 'created' | 'updated', at = nowISO()) {
+  await db.runAsync(`UPDATE ideas SET last_activity_at = ?, updated_at = ? WHERE id = ?`, [
     at,
     at,
     ideaId,
   ]);
-  db.runSync(
+  await db.runAsync(
     `INSERT INTO idea_day_activity (idea_id, local_date, kind) VALUES (?, ?, ?)
      ON CONFLICT(idea_id, local_date) DO NOTHING`,
     [ideaId, toLocalDate(new Date(at)), kind],
   );
 }
 
-export function createIdea(input: {
+export async function createIdea(input: {
   title: string;
   body?: string;
   audio_path?: string | null;
   audio_ms?: number | null;
-}): string {
+}): Promise<string> {
   const id = newId('idea');
   const at = nowISO();
-  db.runSync(
+  await db.runAsync(
     `INSERT INTO ideas (id, title, body, status, color_tag, audio_path, audio_ms,
                         created_at, updated_at, last_activity_at, last_seen_at)
      VALUES (?, ?, ?, 'active', 'default', ?, ?, ?, ?, ?, NULL)`,
@@ -195,20 +195,20 @@ export function createIdea(input: {
       at,
     ],
   );
-  touch(id, 'created', at);
+  await touch(id, 'created', at);
   return id;
 }
 
-export function updateIdea(id: string, patch: Partial<Pick<Idea, 'title' | 'body'>>) {
-  const prev = db.getFirstSync<Idea>(`SELECT * FROM ideas WHERE id = ?`, [id]);
+export async function updateIdea(id: string, patch: Partial<Pick<Idea, 'title' | 'body'>>) {
+  const prev = await db.getFirstAsync<Idea>(`SELECT * FROM ideas WHERE id = ?`, [id]);
   if (!prev) return;
   if (patch.body !== undefined && patch.body !== prev.body) {
-    db.runSync(
+    await db.runAsync(
       `INSERT INTO idea_revisions (id, idea_id, body, reason, created_at) VALUES (?, ?, ?, ?, ?)`,
       [newId('rev'), id, prev.body, 'user_edit', nowISO()],
     );
   }
-  db.runSync(`UPDATE ideas SET title = ?, body = ?, updated_at = ? WHERE id = ?`, [
+  await db.runAsync(`UPDATE ideas SET title = ?, body = ?, updated_at = ? WHERE id = ?`, [
     patch.title ?? prev.title,
     patch.body ?? prev.body,
     nowISO(),
@@ -216,28 +216,28 @@ export function updateIdea(id: string, patch: Partial<Pick<Idea, 'title' | 'body
   ]);
 }
 
-export function archiveIdea(id: string) {
-  db.runSync(`UPDATE ideas SET status = 'archived', updated_at = ? WHERE id = ?`, [nowISO(), id]);
+export async function archiveIdea(id: string) {
+  await db.runAsync(`UPDATE ideas SET status = 'archived', updated_at = ? WHERE id = ?`, [nowISO(), id]);
 }
 
-export function deleteIdea(id: string) {
-  db.runSync(`DELETE FROM ideas WHERE id = ?`, [id]);
+export async function deleteIdea(id: string) {
+  await db.runAsync(`DELETE FROM ideas WHERE id = ?`, [id]);
 }
 
-export function addUpdate(input: {
+export async function addUpdate(input: {
   idea_id: string;
   title: string;
   body?: string;
   source_fragment_id?: string | null;
-}): string {
+}): Promise<string> {
   const id = newId('upd');
   const at = nowISO();
-  db.runSync(
+  await db.runAsync(
     `INSERT INTO updates (id, idea_id, title, body, source_fragment_id, state, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, 'unread', ?, ?)`,
     [id, input.idea_id, input.title, input.body ?? '', input.source_fragment_id ?? null, at, at],
   );
-  touch(input.idea_id, 'updated', at);
+  await touch(input.idea_id, 'updated', at);
   return id;
 }
 
@@ -245,33 +245,33 @@ export function addUpdate(input: {
  * v0.3 定案：溶合＝直接改寫 Idea 卡面 body，同時寫一條 change log。
  * 三件事喺同一個 transaction 入面做（PRD §5.5）。
  */
-export function mergeIntoIdea(input: {
+export async function mergeIntoIdea(input: {
   idea_id: string;
   merged_body: string;
   changelog_title: string;
   changelog_body: string;
   source_fragment_id?: string | null;
 }) {
-  db.withTransactionSync(() => {
-    const prev = db.getFirstSync<Idea>(`SELECT * FROM ideas WHERE id = ?`, [input.idea_id]);
+  await db.withTransactionAsync(async () => {
+    const prev = await db.getFirstAsync<Idea>(`SELECT * FROM ideas WHERE id = ?`, [input.idea_id]);
     if (!prev) return;
     const at = nowISO();
 
     // 1. 存低改寫前嘅 body，可回溯
-    db.runSync(
+    await db.runAsync(
       `INSERT INTO idea_revisions (id, idea_id, body, reason, created_at) VALUES (?, ?, ?, ?, ?)`,
       [newId('rev'), input.idea_id, prev.body, 'merge', at],
     );
 
     // 2. 改寫卡面
-    db.runSync(`UPDATE ideas SET body = ?, updated_at = ? WHERE id = ?`, [
+    await db.runAsync(`UPDATE ideas SET body = ?, updated_at = ? WHERE id = ?`, [
       input.merged_body,
       at,
       input.idea_id,
     ]);
 
     // 3. 寫 change log
-    db.runSync(
+    await db.runAsync(
       `INSERT INTO updates (id, idea_id, title, body, source_fragment_id, state, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'unread', ?, ?)`,
       [
@@ -285,14 +285,14 @@ export function mergeIntoIdea(input: {
       ],
     );
 
-    touch(input.idea_id, 'updated', at);
+    await touch(input.idea_id, 'updated', at);
   });
 }
 
-export function editUpdate(id: string, patch: Partial<Pick<Update, 'title' | 'body'>>) {
-  const prev = db.getFirstSync<Update>(`SELECT * FROM updates WHERE id = ?`, [id]);
+export async function editUpdate(id: string, patch: Partial<Pick<Update, 'title' | 'body'>>) {
+  const prev = await db.getFirstAsync<Update>(`SELECT * FROM updates WHERE id = ?`, [id]);
   if (!prev) return;
-  db.runSync(`UPDATE updates SET title = ?, body = ?, updated_at = ? WHERE id = ?`, [
+  await db.runAsync(`UPDATE updates SET title = ?, body = ?, updated_at = ? WHERE id = ?`, [
     patch.title ?? prev.title,
     patch.body ?? prev.body,
     nowISO(),
@@ -300,41 +300,41 @@ export function editUpdate(id: string, patch: Partial<Pick<Update, 'title' | 'bo
   ]);
 }
 
-export function markUpdateRead(id: string) {
-  db.runSync(`UPDATE updates SET state = 'read' WHERE id = ? AND state = 'unread'`, [id]);
+export async function markUpdateRead(id: string) {
+  await db.runAsync(`UPDATE updates SET state = 'read' WHERE id = ? AND state = 'unread'`, [id]);
 }
 
-export function deleteUpdate(id: string) {
-  db.runSync(`DELETE FROM updates WHERE id = ?`, [id]);
+export async function deleteUpdate(id: string) {
+  await db.runAsync(`DELETE FROM updates WHERE id = ?`, [id]);
 }
 
 /** Update Card popup 嘅「搬去第二張卡」 */
-export function moveUpdate(id: string, toIdeaId: string) {
-  db.runSync(`UPDATE updates SET idea_id = ?, updated_at = ? WHERE id = ?`, [
+export async function moveUpdate(id: string, toIdeaId: string) {
+  await db.runAsync(`UPDATE updates SET idea_id = ?, updated_at = ? WHERE id = ?`, [
     toIdeaId,
     nowISO(),
     id,
   ]);
-  touch(toIdeaId, 'updated');
+  await touch(toIdeaId, 'updated');
 }
 
 /** Update Card popup 嘅「獨立成一張新卡」 */
-export function promoteUpdate(id: string): string | null {
-  const u = db.getFirstSync<Update>(`SELECT * FROM updates WHERE id = ?`, [id]);
+export async function promoteUpdate(id: string): Promise<string | null> {
+  const u = await db.getFirstAsync<Update>(`SELECT * FROM updates WHERE id = ?`, [id]);
   if (!u) return null;
-  const ideaId = createIdea({ title: u.title, body: u.body });
-  db.runSync(`DELETE FROM updates WHERE id = ?`, [id]);
+  const ideaId = await createIdea({ title: u.title, body: u.body });
+  await db.runAsync(`DELETE FROM updates WHERE id = ?`, [id]);
   return ideaId;
 }
 
 /* ------------------------------ 設定 ------------------------------ */
 
-export function getFlag(key: string): boolean {
-  return db.getFirstSync<{ value: string }>(`SELECT value FROM kv WHERE key = ?`, [key])?.value === '1';
+export async function getFlag(key: string): Promise<boolean> {
+  return (await db.getFirstAsync<{ value: string }>(`SELECT value FROM kv WHERE key = ?`, [key]))?.value === '1';
 }
 
-export function setFlag(key: string, value: boolean) {
-  db.runSync(
+export async function setFlag(key: string, value: boolean) {
+  await db.runAsync(
     `INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     [key, value ? '1' : '0'],
   );
@@ -359,43 +359,43 @@ export type FragmentRow = {
 export const PUSH_BATCH_LIMIT = 7;
 
 /** 紀錄區：所有未 Push 嘅想法，跨 session 保留 */
-export function listInbox(): FragmentRow[] {
-  return db.getAllSync<FragmentRow>(
+export async function listInbox(): Promise<FragmentRow[]> {
+  return await db.getAllAsync<FragmentRow>(
     `SELECT * FROM fragments WHERE state = 'inbox' ORDER BY order_index ASC`,
   );
 }
 
-export function inboxCount(): number {
+export async function inboxCount(): Promise<number> {
   return (
-    db.getFirstSync<{ n: number }>(`SELECT COUNT(*) AS n FROM fragments WHERE state = 'inbox'`)?.n ??
+    (await db.getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM fragments WHERE state = 'inbox'`))?.n ??
     0
   );
 }
 
-function nextOrderIndex(): number {
+async function nextOrderIndex(): Promise<number> {
   return (
-    (db.getFirstSync<{ m: number | null }>(`SELECT MAX(order_index) AS m FROM fragments`)?.m ?? 0) +
+    ((await db.getFirstAsync<{ m: number | null }>(`SELECT MAX(order_index) AS m FROM fragments`))?.m ?? 0) +
     1
   );
 }
 
-export function addToInbox(input: {
+export async function addToInbox(input: {
   title: string;
   body: string;
   capture_id?: string | null;
   audio_path?: string | null;
   audio_ms?: number | null;
   edited_by_user?: boolean;
-}): string {
+}): Promise<string> {
   const id = newId('frg');
-  db.runSync(
+  await db.runAsync(
     `INSERT INTO fragments
        (id, capture_id, order_index, title, body, edited_by_user, audio_path, audio_ms, state, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'inbox', ?)`,
     [
       id,
       input.capture_id ?? null,
-      nextOrderIndex(),
+      await nextOrderIndex(),
       input.title,
       input.body,
       input.edited_by_user ? 1 : 0,
@@ -411,25 +411,26 @@ export function addToInbox(input: {
  * Typeless 式即時感（PRD §5.4）：錄完即刻用原文開一個 fragment 畀用戶睇到，
  * AI 整理好之後先用整理版換走佢。用戶唔使對住 spinner 等。
  */
-export function replaceFragmentWithParts(
+export async function replaceFragmentWithParts(
   placeholderId: string,
   parts: { title: string; body: string }[],
 ) {
-  const prev = db.getFirstSync<FragmentRow>(`SELECT * FROM fragments WHERE id = ?`, [
+  const prev = await db.getFirstAsync<FragmentRow>(`SELECT * FROM fragments WHERE id = ?`, [
     placeholderId,
   ]);
   if (!prev || parts.length === 0) return;
 
-  db.withTransactionSync(() => {
+  await db.withTransactionAsync(async () => {
     // 第一個 part 沿用原本嗰行（保住排序位同錄音附件）
-    db.runSync(`UPDATE fragments SET title = ?, body = ? WHERE id = ?`, [
+    await db.runAsync(`UPDATE fragments SET title = ?, body = ? WHERE id = ?`, [
       parts[0].title,
       parts[0].body,
       placeholderId,
     ]);
     // 其餘插喺佢後面
-    parts.slice(1).forEach((p, i) => {
-      db.runSync(
+    for (let i = 0; i < parts.slice(1).length; i++) {
+      const p = parts[i + 1];
+      await db.runAsync(
         `INSERT INTO fragments
            (id, capture_id, order_index, title, body, edited_by_user, audio_path, audio_ms, state, created_at)
          VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, 'inbox', ?)`,
@@ -442,42 +443,42 @@ export function replaceFragmentWithParts(
           nowISO(),
         ],
       );
-    });
+    }
   });
 }
 
-export function editFragment(id: string, patch: { title?: string; body?: string }) {
-  const prev = db.getFirstSync<FragmentRow>(`SELECT * FROM fragments WHERE id = ?`, [id]);
+export async function editFragment(id: string, patch: { title?: string; body?: string }) {
+  const prev = await db.getFirstAsync<FragmentRow>(`SELECT * FROM fragments WHERE id = ?`, [id]);
   if (!prev) return;
-  db.runSync(`UPDATE fragments SET title = ?, body = ?, edited_by_user = 1 WHERE id = ?`, [
+  await db.runAsync(`UPDATE fragments SET title = ?, body = ?, edited_by_user = 1 WHERE id = ?`, [
     patch.title ?? prev.title,
     patch.body ?? prev.body,
     id,
   ]);
 }
 
-export function deleteFragment(id: string) {
-  db.runSync(`DELETE FROM fragments WHERE id = ?`, [id]);
+export async function deleteFragment(id: string) {
+  await db.runAsync(`DELETE FROM fragments WHERE id = ?`, [id]);
 }
 
 /** 抽卡確認咗先標記 pushed；Cancel 嘅唔郁，自然留喺 inbox（PRD §5.5） */
-export function markFragmentPushed(id: string) {
-  db.runSync(`UPDATE fragments SET state = 'pushed' WHERE id = ?`, [id]);
+export async function markFragmentPushed(id: string) {
+  await db.runAsync(`UPDATE fragments SET state = 'pushed' WHERE id = ?`, [id]);
 }
 
-export function reorderInbox(orderedIds: string[]) {
-  db.withTransactionSync(() => {
-    orderedIds.forEach((id, i) => {
-      db.runSync(`UPDATE fragments SET order_index = ? WHERE id = ?`, [i + 1, id]);
-    });
+export async function reorderInbox(orderedIds: string[]) {
+  await db.withTransactionAsync(async () => {
+    for (let i = 0; i < orderedIds.length; i++) {
+      await db.runAsync(`UPDATE fragments SET order_index = ? WHERE id = ?`, [i + 1, orderedIds[i]]);
+    }
   });
 }
 
 /* ------------------------------ Capture ------------------------------ */
 
-export function createCapture(mode: 'voice' | 'text'): string {
+export async function createCapture(mode: 'voice' | 'text'): Promise<string> {
   const id = newId('cap');
-  db.runSync(`INSERT INTO captures (id, mode, state, created_at) VALUES (?, ?, 'draft', ?)`, [
+  await db.runAsync(`INSERT INTO captures (id, mode, state, created_at) VALUES (?, ?, 'draft', ?)`, [
     id,
     mode,
     nowISO(),
@@ -485,7 +486,7 @@ export function createCapture(mode: 'voice' | 'text'): string {
   return id;
 }
 
-export function saveCaptureTranscript(
+export async function saveCaptureTranscript(
   id: string,
   input: {
     transcript_raw: string;
@@ -494,18 +495,34 @@ export function saveCaptureTranscript(
     asr_provider: string;
   },
 ) {
-  db.runSync(
+  // web worker 用 postMessage；Promise / 非 primitive 會直接炸
+  const captureId = await Promise.resolve(id);
+  if (typeof captureId !== 'string' || !captureId) {
+    throw new Error(`saveCaptureTranscript: invalid id ${String(captureId)}`);
+  }
+  const audioPath =
+    input.audio_path == null || typeof input.audio_path === 'string'
+      ? input.audio_path
+      : String(input.audio_path);
+
+  await db.runAsync(
     `UPDATE captures SET transcript_raw = ?, duration_ms = ?, audio_path = ?,
                          asr_provider = ?, state = 'analyzed' WHERE id = ?`,
-    [input.transcript_raw, input.duration_ms, input.audio_path, input.asr_provider, id],
+    [
+      String(input.transcript_raw ?? ''),
+      Number(input.duration_ms) || 0,
+      audioPath,
+      String(input.asr_provider ?? 'unknown'),
+      captureId,
+    ],
   );
 }
 
-export function markCapturePushed(id: string) {
-  db.runSync(`UPDATE captures SET state = 'pushed' WHERE id = ?`, [id]);
+export async function markCapturePushed(id: string) {
+  await db.runAsync(`UPDATE captures SET state = 'pushed' WHERE id = ?`, [id]);
 }
 
-export function recordDecision(input: {
+export async function recordDecision(input: {
   fragment_id: string;
   suggested_action: string;
   suggested_target_id: string | null;
@@ -513,7 +530,7 @@ export function recordDecision(input: {
   final_action: string;
   final_target_id: string | null;
 }) {
-  db.runSync(
+  await db.runAsync(
     `INSERT INTO merge_decisions
        (id, fragment_id, suggested_action, suggested_target_id, confidence,
         final_action, final_target_id, user_overrode, created_at)
@@ -539,8 +556,8 @@ export function recordDecision(input: {
  * W1 bake-off 用（PRD §6[B]）：匯出真實錄音嘅逐字稿，
  * 人手填返 `ref` 之後用 `node scripts/cer.mjs` 計 CER。
  */
-export function exportCapturesJson(): string {
-  const rows = db.getAllSync<{
+export async function exportCapturesJson(): Promise<string> {
+  const rows = await db.getAllAsync<{
     id: string;
     transcript_raw: string | null;
     duration_ms: number | null;
@@ -559,8 +576,8 @@ export function exportCapturesJson(): string {
 }
 
 /** dogfood 指標：override 率（PRD §11） */
-export function overrideRate(): { total: number; overrode: number } {
-  const r = db.getFirstSync<{ total: number; overrode: number }>(
+export async function overrideRate(): Promise<{ total: number; overrode: number }> {
+  const r = await db.getFirstAsync<{ total: number; overrode: number }>(
     `SELECT COUNT(*) AS total, COALESCE(SUM(user_overrode), 0) AS overrode FROM merge_decisions`,
   );
   return r ?? { total: 0, overrode: 0 };

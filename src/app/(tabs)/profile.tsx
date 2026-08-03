@@ -10,6 +10,7 @@ import {
   inboxCount,
   listIdeasForDate,
   overrideRate,
+  type IdeaWithUpdates,
 } from '@/db/repo';
 import {
   WEEKDAY_ZH,
@@ -26,6 +27,7 @@ import {
   weekDates,
 } from '@/lib/date';
 import { invalidate, useDbVersion } from '@/state/store';
+import { useAsyncQuery } from '@/state/useAsyncQuery';
 import { syncConfigured, syncNow } from '@/sync';
 import { C, R, S } from '@/theme/tokens';
 
@@ -50,17 +52,16 @@ export default function ProfileScreen() {
         : ([weekDates(startOfWeek(anchor))[0], weekDates(startOfWeek(anchor))[6]] as const),
     [anchor, expanded],
   );
-  const marked = useMemo(() => datesWithActivity(range[0], range[1]), [range, version]);
-  const items = useMemo(() => listIdeasForDate(selected), [selected, version]);
-
-  const stats = useMemo(() => {
-    const { total, overrode } = overrideRate();
+  const marked = useAsyncQuery(() => datesWithActivity(range[0], range[1]), [range, version], new Set());
+  const items = useAsyncQuery(() => listIdeasForDate(selected), [selected, version], [] as IdeaWithUpdates[]);
+  const stats = useAsyncQuery(async () => {
+    const [{ total, overrode }, inbox] = await Promise.all([overrideRate(), inboxCount()]);
     return {
       decisions: total,
       overrideRate: total === 0 ? null : Math.round((overrode / total) * 100),
-      inbox: inboxCount(),
+      inbox,
     };
-  }, [version]);
+  }, [version], { decisions: 0, overrideRate: null as number | null, inbox: 0 });
 
   const shift = (dir: -1 | 1) =>
     setAnchor(expanded ? addMonths(anchor, dir) : addDays(anchor, dir * 7));
@@ -129,7 +130,7 @@ export default function ProfileScreen() {
       <Pressable
         style={styles.syncRow}
         onPress={async () => {
-          const json = exportCapturesJson();
+          const json = await exportCapturesJson();
           if (json === '[]') {
             Alert.alert('未有逐字稿', '錄幾段先再匯出。');
             return;
